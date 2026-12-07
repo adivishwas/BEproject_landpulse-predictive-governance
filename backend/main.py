@@ -33,7 +33,7 @@ from auth import (
     router as auth_router,
     verify_password,
 )
-from database import SessionLocal, get_db, init_db, seed_database
+from database import DATABASE_URL, SessionLocal, get_db, init_db, seed_database
 from eco_health import compute_eco_health
 from ml_engine import (
     explain_project_shap,
@@ -64,6 +64,7 @@ from models import (
     ProjectUpdate,
     PublicLedgerResponse,
     User,
+    UserOut,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -942,3 +943,41 @@ def get_public_ledger(
     projects = query.order_by(Project.id.asc()).all()
     ledger = build_public_ledger(projects)
     return PublicLedgerResponse(**ledger)
+
+
+# =============================================================================
+# Admin Database & Users Inspector
+# =============================================================================
+
+
+@app.get("/api/users", response_model=list[UserOut], tags=["Admin"])
+def list_registered_users(
+    _current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> list[UserOut]:
+    """List all registered user accounts (Admin only, password hashes excluded)."""
+    users = db.query(User).order_by(User.id.desc()).all()
+    return [UserOut.model_validate(u) for u in users]
+
+
+@app.get("/api/admin/database", tags=["Admin"])
+def get_admin_database_overview(
+    _current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return live SQL engine type, row counts across all 5 tables, and registered users."""
+    users = db.query(User).order_by(User.id.desc()).all()
+    engine_label = (
+        "SQLite (landpulse.db)" if DATABASE_URL.startswith("sqlite") else "PostgreSQL (Cloud DB)"
+    )
+    return {
+        "database_engine": engine_label,
+        "tables": {
+            "users": len(users),
+            "projects": db.query(Project).count(),
+            "grievances": db.query(Grievance).count(),
+            "audit_logs": db.query(AuditLog).count(),
+            "model_metadata": db.query(ModelMetadata).count(),
+        },
+        "users": [UserOut.model_validate(u) for u in users],
+    }

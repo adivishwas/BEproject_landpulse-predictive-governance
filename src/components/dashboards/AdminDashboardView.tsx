@@ -1,14 +1,17 @@
 import { useState, type ChangeEvent } from "react";
 import { Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertOctagon,
   AlertTriangle,
   ArrowUpRight,
   BrainCircuit,
   Clock,
+  Database,
   FolderKanban,
   Loader2,
   RefreshCw,
+  Search,
   Upload,
 } from "lucide-react";
 import {
@@ -24,9 +27,10 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import { RiskBadge } from "@/components/RiskBadge";
+import { RiskBadge, RoleBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -35,6 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { api } from "@/lib/api";
 import { useLandPulse } from "@/lib/landpulse-store";
 import { getRiskCategory } from "@/lib/risk-engine";
 
@@ -76,6 +81,26 @@ export function AdminDashboardView() {
   const { projects, projectsLoading, modelMetrics, retrainModel, settings } = useLandPulse();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isRetraining, setIsRetraining] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
+
+  const adminDbQuery = useQuery({
+    queryKey: ["adminDatabase"],
+    queryFn: api.getAdminDatabase,
+    staleTime: 10_000,
+    retry: 1,
+  });
+
+  const dbUsers = (adminDbQuery.data?.users ?? []).filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      u.name.toLowerCase().includes(q) ||
+      u.email.toLowerCase().includes(q) ||
+      u.role.toLowerCase().includes(q) ||
+      (u.district ?? "").toLowerCase().includes(q) ||
+      String(u.id).includes(q)
+    );
+  });
 
   const lowT = settings.lowRiskThreshold;
   const highT = settings.highRiskThreshold;
@@ -436,6 +461,151 @@ export function AdminDashboardView() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Live SQL Database Storage & Registered Users Inspector */}
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Database className="h-4 w-4 text-primary" />
+              <CardTitle className="font-display text-base">
+                Database Storage Inspector (Live SQL Rows)
+              </CardTitle>
+              {adminDbQuery.data && (
+                <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                  {adminDbQuery.data.databaseEngine}
+                </span>
+              )}
+            </div>
+            <CardDescription>
+              Inspect live rows committed to the backend SQL database, including newly registered
+              accounts
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search user ID, email, name..."
+                className="w-56 pl-8"
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void adminDbQuery.refetch()}
+              disabled={adminDbQuery.isFetching}
+            >
+              <RefreshCw
+                className={`mr-1.5 h-3.5 w-3.5 ${adminDbQuery.isFetching ? "animate-spin" : ""}`}
+              />
+              Refresh Rows
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {adminDbQuery.data && (
+            <div className="grid gap-3 text-xs sm:grid-cols-5">
+              <div className="rounded-lg bg-muted/70 p-3">
+                <span className="font-mono text-muted-foreground">users</span>
+                <p className="mt-1 font-display text-lg font-bold tabular-nums text-foreground">
+                  {adminDbQuery.data.tables.users} rows
+                </p>
+              </div>
+              <div className="rounded-lg bg-muted/70 p-3">
+                <span className="font-mono text-muted-foreground">projects</span>
+                <p className="mt-1 font-display text-lg font-bold tabular-nums text-foreground">
+                  {adminDbQuery.data.tables.projects} rows
+                </p>
+              </div>
+              <div className="rounded-lg bg-muted/70 p-3">
+                <span className="font-mono text-muted-foreground">grievances</span>
+                <p className="mt-1 font-display text-lg font-bold tabular-nums text-foreground">
+                  {adminDbQuery.data.tables.grievances} rows
+                </p>
+              </div>
+              <div className="rounded-lg bg-muted/70 p-3">
+                <span className="font-mono text-muted-foreground">audit_logs</span>
+                <p className="mt-1 font-display text-lg font-bold tabular-nums text-foreground">
+                  {adminDbQuery.data.tables.auditLogs} rows
+                </p>
+              </div>
+              <div className="rounded-lg bg-muted/70 p-3">
+                <span className="font-mono text-muted-foreground">model_metadata</span>
+                <p className="mt-1 font-display text-lg font-bold tabular-nums text-foreground">
+                  {adminDbQuery.data.tables.modelMetadata} rows
+                </p>
+              </div>
+            </div>
+          )}
+
+          {adminDbQuery.isLoading ? (
+            <div className="flex items-center justify-center py-8 text-xs text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Querying live SQL database rows...
+            </div>
+          ) : adminDbQuery.error ? (
+            <p className="py-6 text-center text-xs text-risk-high">
+              Unable to load SQL database summary.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>User ID</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>District</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Created At (UTC)</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {dbUsers.map((u) => (
+                    <TableRow key={u.id}>
+                      <TableCell className="font-mono text-xs font-semibold">#{u.id}</TableCell>
+                      <TableCell className="text-xs font-medium">{u.name}</TableCell>
+                      <TableCell className="font-mono text-xs">{u.email}</TableCell>
+                      <TableCell>
+                        <RoleBadge role={u.role} />
+                      </TableCell>
+                      <TableCell className="text-xs">{u.district || "—"}</TableCell>
+                      <TableCell>
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            u.isActive
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                              : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {u.isActive ? "Active" : "Inactive"}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
+                        {u.createdAt.replace("T", " ").slice(0, 19)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {dbUsers.length === 0 && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={7}
+                        className="py-6 text-center text-xs text-muted-foreground"
+                      >
+                        No matching user rows found.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

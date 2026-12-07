@@ -462,6 +462,29 @@ export interface RetrainResponse {
   metrics: ModelMetrics;
 }
 
+export interface AdminDatabaseUser {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  district: string | null;
+  department: string | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AdminDatabaseSummary {
+  databaseEngine: string;
+  tables: {
+    users: number;
+    projects: number;
+    grievances: number;
+    auditLogs: number;
+    modelMetadata: number;
+  };
+  users: AdminDatabaseUser[];
+}
+
 // =============================================================================
 // Adapters (Backend snake_case <-> Frontend camelCase)
 // =============================================================================
@@ -1131,5 +1154,41 @@ export const api = {
       method: "PATCH",
       body: payload,
     });
+  },
+
+  // Admin Database Inspector
+  async getAdminDatabase(): Promise<AdminDatabaseSummary> {
+    const res = await requestJson<{
+      database_engine: string;
+      tables: {
+        users: number;
+        projects: number;
+        grievances: number;
+        audit_logs: number;
+        model_metadata: number;
+      };
+      users: BackendUserOut[];
+    }>("/admin/database");
+
+    return {
+      databaseEngine: res.database_engine,
+      tables: {
+        users: res.tables.users,
+        projects: res.tables.projects,
+        grievances: res.tables.grievances,
+        auditLogs: res.tables.audit_logs,
+        modelMetadata: res.tables.model_metadata,
+      },
+      users: res.users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        district: u.district,
+        department: u.department,
+        isActive: u.is_active,
+        createdAt: u.created_at,
+      })),
+    };
   },
 };

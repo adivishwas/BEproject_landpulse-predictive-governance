@@ -302,6 +302,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
           queryClient.invalidateQueries({ queryKey: ["grievances"] }),
           queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
           queryClient.invalidateQueries({ queryKey: ["modelMetadata"] }),
+          queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
         ]);
         return { ok: true };
       } catch (err) {
@@ -340,7 +341,10 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         });
         setStoredToken(res.access_token);
         setCurrentUser(mapUserFromApi(res.user));
-        await queryClient.invalidateQueries({ queryKey: ["grievances"] });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["grievances"] }),
+          queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
+        ]);
         return { ok: true };
       } catch (err) {
         return {
@@ -358,6 +362,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
     queryClient.removeQueries({ queryKey: ["grievances"] });
     queryClient.removeQueries({ queryKey: ["auditLogs"] });
     queryClient.removeQueries({ queryKey: ["profile"] });
+    queryClient.removeQueries({ queryKey: ["adminDatabase"] });
   }, [queryClient]);
 
   // Mutations
@@ -369,6 +374,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
         queryClient.invalidateQueries({ queryKey: ["publicLedger"] }),
         queryClient.invalidateQueries({ queryKey: ["anomalies"] }),
+        queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
       ]);
     },
   });
@@ -386,6 +392,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ["grievances"] }),
         queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
         queryClient.invalidateQueries({ queryKey: ["profile"] }),
+        queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
       ]);
     },
   });
@@ -406,6 +413,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ["projects"] }),
         queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
         queryClient.invalidateQueries({ queryKey: ["publicLedger"] }),
+        queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
       ]);
     },
   });
@@ -424,6 +432,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["profile"] }),
           queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+          queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
         ]);
         return { ok: true };
       } catch (err) {
