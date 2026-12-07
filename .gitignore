@@ -10,3 +10,6 @@ backend/*.db
 backend/*.db-shm
 backend/*.db-wal
 .env
+.env.local
+.env.*.local
+.neon

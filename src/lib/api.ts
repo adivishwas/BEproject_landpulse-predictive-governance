@@ -459,7 +459,26 @@ export interface RetrainResponse {
   addedRows: number;
   totalTrainingSamples: number;
   projectsRescored: number;
+  archivedObjectKey?: string | null;
   metrics: ModelMetrics;
+}
+
+export interface StorageUploadResponse {
+  bucket: string;
+  objectKey: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  etag: string;
+  presignedUrl: string;
+  expiresInSeconds: number;
+}
+
+export interface StoragePresignResponse {
+  bucket: string;
+  objectKey: string;
+  presignedUrl: string;
+  expiresInSeconds: number;
 }
 
 export interface AdminDatabaseUser {
@@ -475,6 +494,13 @@ export interface AdminDatabaseUser {
 
 export interface AdminDatabaseSummary {
   databaseEngine: string;
+  neonBranch?: string | null;
+  objectStorage?: {
+    configured: boolean;
+    connected: boolean;
+    bucket: string;
+    region?: string | null;
+  } | null;
   tables: {
     users: number;
     projects: number;
@@ -695,6 +721,7 @@ export function mapGrievanceFromApi(
     category: dto.category,
     title: dto.title,
     description: dto.description,
+    evidenceUrl: dto.evidence_url,
     priority: dto.priority,
     status: dto.status,
     resolutionNotes: dto.resolution_notes,
@@ -936,6 +963,7 @@ export const api = {
       added_rows: number;
       total_training_samples: number;
       projects_rescored: number;
+      archived_object_key?: string | null;
       model_metadata: BackendModelMetadataOut;
     }>("/ml/retrain", {
       method: "POST",
@@ -947,6 +975,7 @@ export const api = {
       addedRows: res.added_rows,
       totalTrainingSamples: res.total_training_samples,
       projectsRescored: res.projects_rescored,
+      archivedObjectKey: res.archived_object_key ?? null,
       metrics: mapModelMetadataFromApi(res.model_metadata),
     };
   },
@@ -1138,12 +1167,60 @@ export const api = {
     category: string;
     title: string;
     description: string;
+    evidence_url?: string | null;
     priority?: "Low" | "Medium" | "High" | "Critical";
   }): Promise<BackendGrievanceOut> {
     return requestJson<BackendGrievanceOut>("/grievances", {
       method: "POST",
       body: payload,
     });
+  },
+
+  async uploadStorageFile(
+    file: File,
+    prefix: "grievances" | "projects" | "documents" = "grievances",
+  ): Promise<StorageUploadResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await requestJson<{
+      bucket: string;
+      object_key: string;
+      filename: string;
+      content_type: string;
+      size_bytes: number;
+      etag: string;
+      presigned_url: string;
+      expires_in_seconds: number;
+    }>(`/storage/upload?prefix=${encodeURIComponent(prefix)}`, {
+      method: "POST",
+      body: formData,
+      isFormData: true,
+    });
+    return {
+      bucket: res.bucket,
+      objectKey: res.object_key,
+      filename: res.filename,
+      contentType: res.content_type,
+      sizeBytes: res.size_bytes,
+      etag: res.etag,
+      presignedUrl: res.presigned_url,
+      expiresInSeconds: res.expires_in_seconds,
+    };
+  },
+
+  async getPresignedDownloadUrl(key: string): Promise<StoragePresignResponse> {
+    const res = await requestJson<{
+      bucket: string;
+      object_key: string;
+      presigned_url: string;
+      expires_in_seconds: number;
+    }>(`/storage/presign?key=${encodeURIComponent(key)}`);
+    return {
+      bucket: res.bucket,
+      objectKey: res.object_key,
+      presignedUrl: res.presigned_url,
+      expiresInSeconds: res.expires_in_seconds,
+    };
   },
 
   async updateGrievance(
@@ -1160,6 +1237,13 @@ export const api = {
   async getAdminDatabase(): Promise<AdminDatabaseSummary> {
     const res = await requestJson<{
       database_engine: string;
+      neon_branch?: string | null;
+      object_storage?: {
+        configured: boolean;
+        connected: boolean;
+        bucket: string;
+        region?: string | null;
+      };
       tables: {
         users: number;
         projects: number;
@@ -1172,6 +1256,8 @@ export const api = {
 
     return {
       databaseEngine: res.database_engine,
+      neonBranch: res.neon_branch ?? null,
+      objectStorage: res.object_storage ?? null,
       tables: {
         users: res.tables.users,
         projects: res.tables.projects,

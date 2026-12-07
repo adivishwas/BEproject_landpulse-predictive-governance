@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2, Download, Loader2, Search, ShieldAlert, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { EvidenceAttachmentButton } from "@/components/EvidenceAttachmentButton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -131,6 +132,11 @@ function HistoryPage() {
                       <p className="mt-2 text-xs font-semibold text-foreground">{g.title}</p>
                     )}
                     <p className="mt-1 text-sm text-foreground/90">{g.description}</p>
+                    {g.evidenceUrl && (
+                      <div className="mt-2">
+                        <EvidenceAttachmentButton evidenceKey={g.evidenceUrl} />
+                      </div>
+                    )}
                     {g.resolutionNotes && (
                       <p className="mt-2 rounded-md bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
                         <strong>Officer Note:</strong> {g.resolutionNotes}

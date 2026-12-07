@@ -83,6 +83,7 @@ interface LandPulseContextValue {
     category: string;
     title: string;
     description: string;
+    evidenceUrl?: string | null;
     priority?: "Low" | "Medium" | "High" | "Critical";
   }) => Promise<void>;
   updateGrievance: (
@@ -393,6 +394,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
       category: string;
       title: string;
       description: string;
+      evidence_url?: string | null;
       priority?: "Low" | "Medium" | "High" | "Critical";
     }) => api.createGrievance(payload),
     onSuccess: async () => {
@@ -501,6 +503,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
       category: string;
       title: string;
       description: string;
+      evidenceUrl?: string | null;
       priority?: "Low" | "Medium" | "High" | "Critical";
     }): Promise<void> => {
       const payload: {
@@ -508,6 +511,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         category: string;
         title: string;
         description: string;
+        evidence_url?: string | null;
         priority?: "Low" | "Medium" | "High" | "Critical";
       } = {
         project_id: input.projectId,
@@ -515,6 +519,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         title: input.title,
         description: input.description,
       };
+      if (input.evidenceUrl) payload.evidence_url = input.evidenceUrl;
       if (input.priority) payload.priority = input.priority;
       await submitGrievanceMutation.mutateAsync(payload);
     },

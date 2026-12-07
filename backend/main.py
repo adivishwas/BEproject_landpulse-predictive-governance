@@ -33,7 +33,23 @@ from auth import (
     router as auth_router,
     verify_password,
 )
-from database import DATABASE_URL, SessionLocal, get_db, init_db, seed_database
+from database import (
+    DATABASE_URL,
+    SessionLocal,
+    get_database_engine_label,
+    get_db,
+    init_db,
+    seed_database,
+)
+from storage import (
+    StorageError,
+    build_object_key,
+    check_storage_health,
+    create_presigned_download_url,
+    get_bucket_name,
+    is_storage_configured,
+    upload_bytes,
+)
 from eco_health import compute_eco_health
 from ml_engine import (
     explain_project_shap,
@@ -73,7 +89,7 @@ logger = logging.getLogger("landpulse")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize SQLite schema, train/load XGBoost models, and seed initial data."""
+    """Initialize database schema, train/load XGBoost models, and seed initial data."""
     init_db()
     load_or_train_models()
     db = SessionLocal()
@@ -81,6 +97,11 @@ async def lifespan(_app: FastAPI):
         seed_database(db)
     finally:
         db.close()
+    logger.info(
+        "LandPulse AI initialized | database=%s | object_storage=%s",
+        get_database_engine_label(),
+        "configured" if is_storage_configured() else "disabled",
+    )
     yield
 
 
@@ -234,11 +255,14 @@ def _generate_tracking_code(db: Session) -> str:
 @app.get("/", tags=["Health"])
 @app.get("/api/health", tags=["Health"])
 def health_check(db: Session = Depends(get_db)) -> dict:
-    """Return service status, database row counts, and active ML model metadata."""
+    """Return service status, database/storage telemetry, row counts, and active ML metadata."""
     active_model = db.query(ModelMetadata).filter(ModelMetadata.is_active.is_(True)).first()
     return {
         "status": "ok",
         "service": "LandPulse AI Backend",
+        "database_engine": get_database_engine_label(),
+        "neon_branch": os.getenv("NEON_BRANCH") or None,
+        "object_storage": check_storage_health(),
         "projects_count": db.query(Project).count(),
         "grievances_count": db.query(Grievance).count(),
         "audit_logs_count": db.query(AuditLog).count(),
@@ -605,6 +629,19 @@ async def ml_retrain(
     )
     meta: ModelMetadata = result["metadata"]
 
+    archived_key: Optional[str] = None
+    if is_storage_configured():
+        try:
+            key = build_object_key("retrain-datasets", file.filename, user_id=current_user.id)
+            upload_bytes(
+                object_key=key,
+                data=csv_bytes,
+                content_type=file.content_type or "text/csv",
+            )
+            archived_key = key
+        except StorageError as exc:
+            logger.warning("Retrain CSV archival to Neon Object Storage skipped: %s", exc)
+
     create_audit_log(
         db=db,
         user_role=current_user.role,
@@ -612,6 +649,7 @@ async def ml_retrain(
         details=(
             f"Retrained {meta.model_name} {meta.version} with +{result['added_rows']} rows from '{file.filename}' "
             f"(total={meta.training_samples}); accuracy={meta.accuracy}, f1={meta.f1_score}, roc_auc={meta.roc_auc}"
+            + (f"; archived={archived_key}" if archived_key else "")
         ),
         project_id=None,
         user_id=current_user.id,
@@ -623,6 +661,7 @@ async def ml_retrain(
         "added_rows": result["added_rows"],
         "total_training_samples": result["total_training_samples"],
         "projects_rescored": result["projects_rescored"],
+        "archived_object_key": archived_key,
         "model_metadata": ModelMetadataOut.model_validate(meta),
     }
 
@@ -946,6 +985,146 @@ def get_public_ledger(
 
 
 # =============================================================================
+# Object Storage (Neon S3-Compatible Private Bucket: 'uploads')
+# =============================================================================
+
+_ALLOWED_UPLOAD_PREFIXES = {"grievances", "projects", "documents"}
+_ALLOWED_UPLOAD_EXTENSIONS = {
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".txt",
+    ".csv",
+    ".doc",
+    ".docx",
+}
+_MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+
+
+@app.post("/api/storage/upload", status_code=status.HTTP_201_CREATED, tags=["Object Storage"])
+async def upload_evidence_object(
+    file: UploadFile = File(...),
+    prefix: str = Query(default="grievances"),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Upload a citizen grievance attachment or governance document to Neon Object Storage."""
+    if not is_storage_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Object storage is not configured on this backend.",
+        )
+
+    normalized_prefix = prefix.strip().lower()
+    if normalized_prefix not in _ALLOWED_UPLOAD_PREFIXES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported upload prefix '{prefix}'. Allowed: {', '.join(sorted(_ALLOWED_UPLOAD_PREFIXES))}.",
+        )
+
+    filename = file.filename or "evidence-document"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in _ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Unsupported file type '{ext or 'unknown'}'. "
+                f"Allowed: {', '.join(sorted(_ALLOWED_UPLOAD_EXTENSIONS))}."
+            ),
+        )
+
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty.",
+        )
+    if len(payload) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="File exceeds the 15 MB maximum upload size.",
+        )
+
+    object_key = build_object_key(normalized_prefix, filename, user_id=current_user.id)
+    try:
+        uploaded = upload_bytes(
+            object_key=object_key,
+            data=payload,
+            content_type=file.content_type or "application/octet-stream",
+        )
+        presigned_url = create_presigned_download_url(object_key, expires_in=3600)
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        **uploaded,
+        "filename": os.path.basename(filename),
+        "presigned_url": presigned_url,
+        "expires_in_seconds": 3600,
+    }
+
+
+@app.get("/api/storage/presign", tags=["Object Storage"])
+def presign_evidence_object(
+    key: str = Query(..., min_length=3, max_length=500),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return a short-lived SigV4 presigned GET URL for a stored private object key."""
+    if not is_storage_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Object storage is not configured on this backend.",
+        )
+
+    clean_key = key.strip()
+    if clean_key.startswith("/") or ".." in clean_key.split("/"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid object key.",
+        )
+
+    if clean_key.startswith("retrain-datasets/") and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can download model retraining datasets.",
+        )
+
+    if current_user.role == "public":
+        owns_prefix = clean_key.startswith(f"grievances/user-{current_user.id}/")
+        owns_grievance = (
+            db.query(Grievance)
+            .filter(Grievance.user_id == current_user.id, Grievance.evidence_url == clean_key)
+            .first()
+            is not None
+        )
+        if not owns_prefix and not owns_grievance:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to access this stored object.",
+            )
+
+    try:
+        presigned_url = create_presigned_download_url(clean_key, expires_in=3600)
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "bucket": get_bucket_name(),
+        "object_key": clean_key,
+        "presigned_url": presigned_url,
+        "expires_in_seconds": 3600,
+    }
+
+
+# =============================================================================
 # Admin Database & Users Inspector
 # =============================================================================
 
@@ -965,13 +1144,12 @@ def get_admin_database_overview(
     _current_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Return live SQL engine type, row counts across all 5 tables, and registered users."""
+    """Return live SQL engine type, storage telemetry, row counts, and registered users."""
     users = db.query(User).order_by(User.id.desc()).all()
-    engine_label = (
-        "SQLite (landpulse.db)" if DATABASE_URL.startswith("sqlite") else "PostgreSQL (Cloud DB)"
-    )
     return {
-        "database_engine": engine_label,
+        "database_engine": get_database_engine_label(),
+        "neon_branch": os.getenv("NEON_BRANCH") or None,
+        "object_storage": check_storage_health(),
         "tables": {
             "users": len(users),
             "projects": db.query(Project).count(),

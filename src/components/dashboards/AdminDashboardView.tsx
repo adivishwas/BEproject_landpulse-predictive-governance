@@ -473,9 +473,23 @@ export function AdminDashboardView() {
                 Database Storage Inspector (Live SQL Rows)
               </CardTitle>
               {adminDbQuery.data && (
-                <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
-                  {adminDbQuery.data.databaseEngine}
-                </span>
+                <>
+                  <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                    {adminDbQuery.data.databaseEngine}
+                  </span>
+                  {adminDbQuery.data.objectStorage?.configured && (
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                        adminDbQuery.data.objectStorage.connected
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      }`}
+                    >
+                      S3 Bucket: {adminDbQuery.data.objectStorage.bucket} (
+                      {adminDbQuery.data.objectStorage.connected ? "Connected" : "Degraded"})
+                    </span>
+                  )}
+                </>
               )}
             </div>
             <CardDescription>

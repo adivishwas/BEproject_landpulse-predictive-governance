@@ -8,10 +8,13 @@ import {
   Landmark,
   Loader2,
   MessageSquareText,
+  Paperclip,
   Search,
   Send,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { EvidenceAttachmentButton } from "@/components/EvidenceAttachmentButton";
 import { RiskBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +53,8 @@ export function PublicDashboardView() {
   const [category, setCategory] = useState("Compensation Dispute");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
   const ledgerQueryResult = useQuery({
@@ -98,15 +103,24 @@ export function PublicDashboardView() {
     const targetProject = projects.find((p) => p.id === selectedProjectId);
     setSubmitting(true);
     try {
+      let evidenceUrl: string | null = null;
+      if (evidenceFile) {
+        const uploaded = await api.uploadStorageFile(evidenceFile, "grievances");
+        evidenceUrl = uploaded.objectKey;
+      }
+
       await submitGrievance({
         projectId: targetProject?.numericId ?? null,
         category,
         title: title.trim(),
         description: description.trim(),
+        evidenceUrl,
         priority: "Medium",
       });
       setTitle("");
       setDescription("");
+      setEvidenceFile(null);
+      setFileInputKey((k) => k + 1);
       toast.success("Grievance submitted to the District LAO desk and recorded in audit chain.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to submit grievance.");
@@ -283,6 +297,43 @@ export function PublicDashboardView() {
                   />
                 </div>
 
+                <div className="space-y-1.5">
+                  <Label htmlFor="grievance-evidence">
+                    Supporting Evidence Document (Optional · Cloud S3 Storage)
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      key={fileInputKey}
+                      id="grievance-evidence"
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx"
+                      onChange={(e) => setEvidenceFile(e.target.files?.[0] ?? null)}
+                      className="text-xs file:mr-2 file:rounded file:border-0 file:bg-primary/10 file:px-2 file:py-1 file:text-xs file:font-medium file:text-primary"
+                    />
+                    {evidenceFile && (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-9 w-9 shrink-0"
+                        onClick={() => {
+                          setEvidenceFile(null);
+                          setFileInputKey((k) => k + 1);
+                        }}
+                        aria-label="Clear selected evidence file"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                  {evidenceFile && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <Paperclip className="h-3 w-3 text-primary" />
+                      {evidenceFile.name} ({Math.max(1, Math.round(evidenceFile.size / 1024))} KB)
+                    </p>
+                  )}
+                </div>
+
                 <Button type="submit" className="w-full" disabled={submitting}>
                   {submitting ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -342,6 +393,11 @@ export function PublicDashboardView() {
                     <p className="text-[11px] text-muted-foreground">
                       {g.projectName} · {g.submittedAt}
                     </p>
+                    {g.evidenceUrl && (
+                      <div className="mt-2">
+                        <EvidenceAttachmentButton evidenceKey={g.evidenceUrl} />
+                      </div>
+                    )}
                     {g.resolutionNotes ? (
                       <p className="mt-2 rounded bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:text-emerald-200">
                         <strong>Officer Opinion:</strong> {g.resolutionNotes}

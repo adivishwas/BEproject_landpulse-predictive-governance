@@ -10,25 +10,68 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Generator
 
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = BASE_DIR.parent
+
+# Load Neon-provisioned and local env vars without overriding explicit process env vars.
+load_dotenv(PROJECT_ROOT / ".env.local", override=False)
+load_dotenv(PROJECT_ROOT / ".env", override=False)
+
+
+def _normalize_database_url(raw_url: str) -> str:
+    """Normalize Postgres schemes to SQLAlchemy's psycopg v3 dialect."""
+    cleaned = raw_url.strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned[len("postgres://") :]
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+    return cleaned
+
+
 DB_PATH = Path(os.getenv("LANDPULSE_DB_PATH", str(BASE_DIR / "landpulse.db")))
-_env_db_url = os.getenv("DATABASE_URL", "").strip()
-if _env_db_url.startswith("postgres://"):
-    _env_db_url = _env_db_url.replace("postgres://", "postgresql://", 1)
+_env_db_url = _normalize_database_url(os.getenv("DATABASE_URL", ""))
+_env_unpooled_url = _normalize_database_url(os.getenv("DATABASE_URL_UNPOOLED", ""))
+
 DATABASE_URL = _env_db_url or f"sqlite:///{DB_PATH}"
+MIGRATION_DATABASE_URL = _env_unpooled_url or DATABASE_URL
 _is_sqlite = DATABASE_URL.startswith("sqlite")
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False} if _is_sqlite else {},
-    echo=False,
-    future=True,
-)
+_engine_kwargs: dict = {
+    "echo": False,
+    "future": True,
+}
+if _is_sqlite:
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+else:
+    # Pooled Neon Lakebase Postgres connections with scale-to-zero pre-ping resilience.
+    _engine_kwargs.update(
+        {
+            "pool_pre_ping": True,
+            "pool_recycle": 300,
+            "pool_size": 5,
+            "max_overflow": 10,
+        }
+    )
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
+
+
+def get_database_engine_label() -> str:
+    """Return a non-secret human-readable label describing the active SQL backend."""
+    if _is_sqlite:
+        return "SQLite (landpulse.db)"
+    branch = os.getenv("NEON_BRANCH", "").strip()
+    if branch:
+        return f"Neon Lakebase PostgreSQL ({branch})"
+    if "neon.tech" in DATABASE_URL:
+        return "Neon Lakebase PostgreSQL"
+    return "PostgreSQL (Cloud DB)"
 
 
 @event.listens_for(engine, "connect")
@@ -61,10 +104,22 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """Create database tables if they do not already exist."""
+    """Create database tables if they do not already exist, preferring direct unpooled DDL."""
     import models  # noqa: F401 - register ORM models before metadata.create_all
 
-    Base.metadata.create_all(bind=engine)
+    if MIGRATION_DATABASE_URL != DATABASE_URL:
+        migration_engine = create_engine(
+            MIGRATION_DATABASE_URL,
+            pool_pre_ping=True,
+            echo=False,
+            future=True,
+        )
+        try:
+            Base.metadata.create_all(bind=migration_engine)
+        finally:
+            migration_engine.dispose()
+    else:
+        Base.metadata.create_all(bind=engine)
 
 
 def _seeded_projects_data() -> list[dict]:

@@ -90,6 +90,7 @@ export interface GrievanceRecord {
   category: string;
   title: string;
   description: string;
+  evidenceUrl?: string | null;
   priority?: string;
   status: string;
   resolutionNotes?: string | null;

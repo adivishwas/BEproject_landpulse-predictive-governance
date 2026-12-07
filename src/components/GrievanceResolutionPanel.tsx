@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { CheckCircle2, Loader2, MessageSquareText, Search } from "lucide-react";
 import { toast } from "sonner";
+import { EvidenceAttachmentButton } from "@/components/EvidenceAttachmentButton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -251,6 +252,7 @@ export function GrievanceResolutionPanel() {
                         <p className="font-semibold text-foreground">{g.title}</p>
                         <p className="text-[11px] text-muted-foreground">
                           {g.projectName} · {g.category}
+                          {g.evidenceUrl ? " · 📎 Attachment" : ""}
                         </p>
                       </TableCell>
                       <TableCell>
@@ -315,6 +317,11 @@ export function GrievanceResolutionPanel() {
                     </span>
                   </div>
                   <p className="leading-relaxed text-muted-foreground">{selected.description}</p>
+                  {selected.evidenceUrl && (
+                    <div className="pt-1">
+                      <EvidenceAttachmentButton evidenceKey={selected.evidenceUrl} />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
