@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   FolderKanban,
+  KeyRound,
   Loader2,
   RefreshCw,
   Search,
@@ -113,6 +114,15 @@ export function AdminDashboardView() {
   const [provDistrict, setProvDistrict] = useState("Pune");
   const [provDepartment, setProvDepartment] = useState("");
   const [provDesignation, setProvDesignation] = useState("");
+  const [resetTarget, setResetTarget] = useState<{
+    id: number;
+    name: string;
+    email: string;
+    role: string;
+  } | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   const adminDbQuery = useQuery({
     queryKey: ["adminDatabase"],
@@ -238,6 +248,29 @@ export function AdminDashboardView() {
       toast.error(err instanceof Error ? err.message : "Failed to provision official account.");
     } finally {
       setProvisioning(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPassword.length < 6) {
+      toast.error("New password must be at least 6 characters.");
+      return;
+    }
+
+    setResettingPassword(true);
+    try {
+      await api.resetUserPassword(resetTarget.id, resetPassword);
+      await queryClient.invalidateQueries({ queryKey: ["auditLogs"] });
+      toast.success(`Password updated for '${resetTarget.email}' in cloud database.`);
+      setResetTarget(null);
+      setResetPassword("");
+      setShowResetPassword(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reset password.");
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -670,7 +703,8 @@ export function AdminDashboardView() {
                     <TableHead>Role</TableHead>
                     <TableHead>District</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Created At (UTC)</TableHead>
+                    <TableHead>Created At (UTC)</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -694,15 +728,35 @@ export function AdminDashboardView() {
                           {u.isActive ? "Active" : "Inactive"}
                         </span>
                       </TableCell>
-                      <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
+                      <TableCell className="font-mono text-[11px] text-muted-foreground">
                         {u.createdAt.replace("T", " ").slice(0, 19)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => {
+                            setResetTarget({
+                              id: u.id,
+                              name: u.name,
+                              email: u.email,
+                              role: u.role,
+                            });
+                            setResetPassword("");
+                            setShowResetPassword(false);
+                          }}
+                        >
+                          <KeyRound className="mr-1 h-3 w-3" />
+                          Reset Password
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}
                   {dbUsers.length === 0 && (
                     <TableRow>
                       <TableCell
-                        colSpan={7}
+                        colSpan={8}
                         className="py-6 text-center text-xs text-muted-foreground"
                       >
                         No matching user rows found.
@@ -732,7 +786,11 @@ export function AdminDashboardView() {
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={(e) => void handleProvisionSubmit(e)} className="space-y-4">
+          <form
+            onSubmit={(e) => void handleProvisionSubmit(e)}
+            autoComplete="off"
+            className="space-y-4"
+          >
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="prov-role">Account Role</Label>
@@ -766,6 +824,9 @@ export function AdminDashboardView() {
                 <Label htmlFor="prov-name">Full Name</Label>
                 <Input
                   id="prov-name"
+                  name="provision_official_name"
+                  autoComplete="off"
+                  data-lpignore="true"
                   required
                   value={provName}
                   onChange={(e) => setProvName(e.target.value)}
@@ -776,7 +837,10 @@ export function AdminDashboardView() {
                 <Label htmlFor="prov-email">Official Email</Label>
                 <Input
                   id="prov-email"
+                  name="provision_official_email"
                   type="email"
+                  autoComplete="off"
+                  data-lpignore="true"
                   required
                   value={provEmail}
                   onChange={(e) => setProvEmail(e.target.value)}
@@ -811,7 +875,10 @@ export function AdminDashboardView() {
               <div className="relative">
                 <Input
                   id="prov-password"
+                  name="provision_initial_password"
                   type={showProvPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  data-lpignore="true"
                   required
                   minLength={6}
                   value={provPassword}
@@ -844,6 +911,84 @@ export function AdminDashboardView() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(resetTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setResetTarget(null);
+            setResetPassword("");
+            setShowResetPassword(false);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          {resetTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="font-display">Reset User Password</DialogTitle>
+                <DialogDescription>
+                  Set a new password for {resetTarget.name} ({resetTarget.email} · {resetTarget.role}
+                  ).
+                </DialogDescription>
+              </DialogHeader>
+              <form
+                onSubmit={(e) => void handleResetPasswordSubmit(e)}
+                autoComplete="off"
+                className="space-y-4"
+              >
+                <div className="space-y-1.5">
+                  <Label htmlFor="reset-user-password">New Password</Label>
+                  <div className="relative">
+                    <Input
+                      id="reset-user-password"
+                      name="admin_reset_password"
+                      type={showResetPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      required
+                      minLength={6}
+                      value={resetPassword}
+                      onChange={(e) => setResetPassword(e.target.value)}
+                      placeholder="Min 6 characters"
+                      className="pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      aria-label={showResetPassword ? "Hide password" : "Show password"}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setResetTarget(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={resettingPassword}>
+                    {resettingPassword ? (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : (
+                      <KeyRound className="mr-1.5 h-4 w-4" />
+                    )}
+                    {resettingPassword ? "Updating..." : "Update Password"}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

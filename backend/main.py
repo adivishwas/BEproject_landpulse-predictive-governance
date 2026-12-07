@@ -58,6 +58,7 @@ from ml_engine import (
     retrain_from_csv_bytes,
 )
 from models import (
+    AdminPasswordResetRequest,
     AdminUserCreateRequest,
     AuditLog,
     AuditLogCreate,
@@ -1200,6 +1201,37 @@ def provision_governance_user(
         user_email=current_user.email,
     )
     return UserOut.model_validate(new_user)
+
+
+@app.patch("/api/users/{user_id}/password", response_model=UserOut, tags=["Admin"])
+def admin_reset_user_password(
+    user_id: int,
+    payload: AdminPasswordResetRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> UserOut:
+    """Admin-only endpoint to reset any user's password safely."""
+    target_user = db.query(User).filter(User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    target_user.hashed_password = hash_password(payload.new_password)
+    db.commit()
+    db.refresh(target_user)
+
+    create_audit_log(
+        db=db,
+        user_role=current_user.role,
+        action="ADMIN_PASSWORD_RESET",
+        details=(
+            f"Admin {current_user.email} reset password for {target_user.role} account "
+            f"{target_user.email} (id={target_user.id})"
+        ),
+        project_id=None,
+        user_id=current_user.id,
+        user_email=current_user.email,
+    )
+    return UserOut.model_validate(target_user)
 
 
 @app.get("/api/admin/database", tags=["Admin"])

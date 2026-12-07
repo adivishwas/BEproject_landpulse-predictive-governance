@@ -1293,4 +1293,11 @@ export const api = {
       body: payload,
     });
   },
+
+  async resetUserPassword(userId: number, newPassword: string): Promise<BackendUserOut> {
+    return requestJson<BackendUserOut>(`/users/${userId}/password`, {
+      method: "PATCH",
+      body: { new_password: newPassword },
+    });
+  },
 };
