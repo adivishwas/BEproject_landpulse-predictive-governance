@@ -1,4 +1,8 @@
 node_modules/
+dist/
+.output/
+.nitro/
+.wrangler/
 backend/venv/
 backend/.venv/
 backend/__pycache__/
