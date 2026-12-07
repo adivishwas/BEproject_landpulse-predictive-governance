@@ -5,6 +5,7 @@ Database configuration, session management, and initial seed loader for LandPuls
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Generator
@@ -15,12 +16,16 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "landpulse.db"
-DATABASE_URL = f"sqlite:///{DB_PATH}"
+DB_PATH = Path(os.getenv("LANDPULSE_DB_PATH", str(BASE_DIR / "landpulse.db")))
+_env_db_url = os.getenv("DATABASE_URL", "").strip()
+if _env_db_url.startswith("postgres://"):
+    _env_db_url = _env_db_url.replace("postgres://", "postgresql://", 1)
+DATABASE_URL = _env_db_url or f"sqlite:///{DB_PATH}"
+_is_sqlite = DATABASE_URL.startswith("sqlite")
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False} if _is_sqlite else {},
     echo=False,
     future=True,
 )
@@ -28,10 +33,14 @@ engine = create_engine(
 
 @event.listens_for(engine, "connect")
 def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
-    """Enable SQLite foreign key enforcement and WAL mode for safer concurrency."""
+    """Enable SQLite foreign key enforcement, WAL mode, and busy timeout."""
+    if not _is_sqlite:
+        return
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA synchronous=NORMAL")
+    cursor.execute("PRAGMA busy_timeout=5000")
     cursor.close()
 
 

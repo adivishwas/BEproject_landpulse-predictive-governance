@@ -7,6 +7,8 @@ sustainability assessments, anti-corruption SHA-256 audit chains, and citizen tr
 from __future__ import annotations
 
 import logging
+import os
+import re
 import traceback
 import uuid
 from contextlib import asynccontextmanager
@@ -91,19 +93,44 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_extra_origins = [
+    o.strip()
+    for o in os.getenv("LANDPULSE_CORS_ORIGINS", "").split(",")
+    if o.strip()
+]
+
 ALLOWED_ORIGINS = [
     "http://localhost:8080",
     "http://127.0.0.1:8080",
+    "http://localhost:8081",
+    "http://127.0.0.1:8081",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "https://landpulse-ai.adityavishwasrao606.workers.dev",
+    *_extra_origins,
 ]
+
+ALLOWED_ORIGIN_REGEX = (
+    r"^https://([a-zA-Z0-9-]+\.)*"
+    r"(onrender\.com|workers\.dev|lovable\.app|lovableproject\.com|vercel\.app|netlify\.app)$"
+)
+_ORIGIN_RE = re.compile(ALLOWED_ORIGIN_REGEX)
+
+
+def _is_allowed_origin(origin: Optional[str]) -> bool:
+    if not origin:
+        return False
+    return origin in ALLOWED_ORIGINS or bool(_ORIGIN_RE.match(origin))
+
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -118,8 +145,8 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
     headers: dict[str, str] = {}
     origin = request.headers.get("origin")
-    if origin and origin in ALLOWED_ORIGINS:
-        headers["Access-Control-Allow-Origin"] = origin
+    if _is_allowed_origin(origin):
+        headers["Access-Control-Allow-Origin"] = origin  # type: ignore[assignment]
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Access-Control-Allow-Methods"] = "*"
         headers["Access-Control-Allow-Headers"] = "*"

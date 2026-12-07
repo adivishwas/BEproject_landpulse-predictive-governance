@@ -146,15 +146,18 @@ def require_roles(*allowed_roles: str) -> Callable[[User], User]:
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
-    """Authenticate a user via email/username + password and return a JWT token."""
+    """Authenticate a user via email/ID + password and return a JWT token."""
     identifier = (payload.email or payload.username or "").strip().lower()
     if not identifier:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Email or username is required.",
+            detail="Email or user ID is required.",
         )
 
-    user = db.query(User).filter(User.email == identifier).first()
+    if identifier.isdigit():
+        user = db.query(User).filter(User.id == int(identifier)).first()
+    else:
+        user = db.query(User).filter(User.email == identifier).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

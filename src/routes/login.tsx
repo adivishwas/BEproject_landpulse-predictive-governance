@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Building2, Shield, Users, ArrowRight, Loader2 } from "lucide-react";
+import { Building2, Shield, Users, ArrowRight, Loader2, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { PublicNavbar } from "@/components/PublicNavbar";
 import { Button } from "@/components/ui/button";
@@ -43,8 +43,10 @@ function LoginPage() {
   const { currentUser, hydrated, login, register, demoLogin } = useLandPulse();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState("admin@landpulse.gov.in");
-  const [password, setPassword] = useState("Admin@123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [showRegPassword, setShowRegPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [demoLoadingRole, setDemoLoadingRole] = useState<UserRole | null>(null);
@@ -103,6 +105,9 @@ function LoginPage() {
         return;
       }
       toast.success("Account created and signed in");
+      setRegName("");
+      setRegEmail("");
+      setRegPassword("");
       void navigate({ to: "/dashboard" });
     } finally {
       setSubmitting(false);
@@ -234,7 +239,7 @@ function LoginPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Tabs defaultValue="login">
+              <Tabs defaultValue="login" onValueChange={() => setError(null)}>
                 <TabsList className="grid w-full grid-cols-2">
                   <TabsTrigger value="login">Sign In</TabsTrigger>
                   <TabsTrigger value="register">Register</TabsTrigger>
@@ -249,32 +254,51 @@ function LoginPage() {
                 <TabsContent value="login" className="mt-4">
                   <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
                     <div className="space-y-1.5">
-                      <Label htmlFor="login-email">Official / Citizen Email</Label>
+                      <Label htmlFor="login-email">Official / Citizen Email (or User ID)</Label>
                       <Input
                         id="login-email"
-                        type="email"
+                        type="text"
+                        autoComplete="username"
                         required
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@landpulse.gov.in"
+                        placeholder="you@example.com or admin@landpulse.gov.in"
                       />
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="login-password">Password</Label>
-                      <Input
-                        id="login-password"
-                        type="password"
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                      />
+                      <div className="relative">
+                        <Input
+                          id="login-password"
+                          type={showLoginPassword ? "text" : "password"}
+                          autoComplete="current-password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Enter your password"
+                          className="pr-10"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((v) => !v)}
+                          aria-label={showLoginPassword ? "Hide password" : "Show password"}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        >
+                          {showLoginPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                     <Button type="submit" className="w-full" disabled={submitting}>
                       {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                       {submitting ? "Signing In..." : "Sign In to Portal"}
                     </Button>
                     <p className="text-center text-xs text-muted-foreground">
-                      Demo credentials pre-filled: admin@landpulse.gov.in / Admin@123
+                      Use the Quick Demo buttons on the left, or sign in with your registered email
+                      and password.
                     </p>
                   </form>
                 </TabsContent>
@@ -332,15 +356,31 @@ function LoginPage() {
                       </div>
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-password">Password</Label>
-                        <Input
-                          id="reg-password"
-                          type="password"
-                          required
-                          minLength={6}
-                          value={regPassword}
-                          onChange={(e) => setRegPassword(e.target.value)}
-                          placeholder="Min 6 characters"
-                        />
+                        <div className="relative">
+                          <Input
+                            id="reg-password"
+                            type={showRegPassword ? "text" : "password"}
+                            autoComplete="new-password"
+                            required
+                            minLength={6}
+                            value={regPassword}
+                            onChange={(e) => setRegPassword(e.target.value)}
+                            placeholder="Min 6 characters"
+                            className="pr-10"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRegPassword((v) => !v)}
+                            aria-label={showRegPassword ? "Hide password" : "Show password"}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          >
+                            {showRegPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <Button type="submit" className="w-full" disabled={submitting}>
