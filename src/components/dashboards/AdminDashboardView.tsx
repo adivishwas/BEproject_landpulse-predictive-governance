@@ -243,6 +243,23 @@ export function AdminDashboardView() {
 
   return (
     <div className="space-y-6">
+      {/* Quick Governance Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
+        <div>
+          <p className="font-display text-sm font-semibold text-foreground">
+            Governance Access &amp; Official Provisioning
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Add new Government Officers (District Collector / LAO) or System Administrators directly
+            into the cloud database.
+          </p>
+        </div>
+        <Button size="sm" onClick={() => setProvisionOpen(true)}>
+          <UserPlus className="mr-1.5 h-4 w-4" />
+          Add Government Officer / Admin
+        </Button>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardContent className="p-5">
