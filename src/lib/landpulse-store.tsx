@@ -85,6 +85,14 @@ interface LandPulseContextValue {
     description: string;
     priority?: "Low" | "Medium" | "High" | "Critical";
   }) => Promise<void>;
+  updateGrievance: (
+    grievanceId: number,
+    patch: {
+      status?: string;
+      priority?: "Low" | "Medium" | "High" | "Critical";
+      resolution_notes?: string;
+    },
+  ) => Promise<void>;
   logAudit: (entry: {
     action: string;
     projectId?: number | null;
@@ -397,6 +405,27 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
     },
   });
 
+  const updateGrievanceMutation = useMutation({
+    mutationFn: ({
+      grievanceId,
+      patch,
+    }: {
+      grievanceId: number;
+      patch: {
+        status?: string;
+        priority?: "Low" | "Medium" | "High" | "Critical";
+        resolution_notes?: string;
+      };
+    }) => api.updateGrievance(grievanceId, patch),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["grievances"] }),
+        queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+        queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
+      ]);
+    },
+  });
+
   const logAuditMutation = useMutation({
     mutationFn: (payload: { action: string; project_id?: number | null; details: string }) =>
       api.createAuditLog(payload),
@@ -492,6 +521,20 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
     [submitGrievanceMutation],
   );
 
+  const updateGrievance = useCallback(
+    async (
+      grievanceId: number,
+      patch: {
+        status?: string;
+        priority?: "Low" | "Medium" | "High" | "Critical";
+        resolution_notes?: string;
+      },
+    ): Promise<void> => {
+      await updateGrievanceMutation.mutateAsync({ grievanceId, patch });
+    },
+    [updateGrievanceMutation],
+  );
+
   const logAudit = useCallback(
     async (entry: {
       action: string;
@@ -554,6 +597,7 @@ export function LandPulseProvider({ children }: { children: ReactNode }) {
         changePassword,
         addProject,
         submitGrievance,
+        updateGrievance,
         logAudit,
         retrainModel,
         updateSettings,

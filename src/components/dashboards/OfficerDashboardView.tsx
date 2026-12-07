@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AlertOctagon, ArrowUpRight, Loader2, Plus, Search, Trees } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
+import { GrievanceResolutionPanel } from "@/components/GrievanceResolutionPanel";
 import { RiskBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -739,6 +740,8 @@ export function OfficerDashboardView() {
           </Table>
         </CardContent>
       </Card>
+
+      <GrievanceResolutionPanel />
     </div>
   );
 }

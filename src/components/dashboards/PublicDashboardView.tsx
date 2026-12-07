@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Landmark,
   Loader2,
+  MessageSquareText,
   Search,
   Send,
 } from "lucide-react";
@@ -41,7 +42,8 @@ function formatInrPerHa(value: number): string {
 }
 
 export function PublicDashboardView() {
-  const { projects, projectsLoading, submitGrievance, settings } = useLandPulse();
+  const { projects, projectsLoading, grievances, grievancesLoading, submitGrievance, settings } =
+    useLandPulse();
   const [query, setQuery] = useState("");
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -290,6 +292,68 @@ export function PublicDashboardView() {
                   {submitting ? "Submitting..." : "Submit Grievance"}
                 </Button>
               </form>
+            </CardContent>
+          </Card>
+
+          {/* Citizen's Live Submitted Grievances & Officer Opinions */}
+          <Card className="mt-6">
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MessageSquareText className="h-4 w-4 text-primary" />
+                  <CardTitle className="font-display text-base">
+                    My Grievances &amp; Official Responses ({grievances.length})
+                  </CardTitle>
+                </div>
+                <Button asChild size="sm" variant="ghost">
+                  <Link to="/history">
+                    All
+                    <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
+              <CardDescription>
+                Live ticket status and official opinions issued by the District Collector / LAO
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {grievancesLoading ? (
+                <div className="flex items-center justify-center py-6 text-xs text-muted-foreground">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Loading your grievance tickets...
+                </div>
+              ) : grievances.length === 0 ? (
+                <p className="py-4 text-center text-xs text-muted-foreground">
+                  No grievances submitted yet. Use the form above to file one.
+                </p>
+              ) : (
+                grievances.slice(0, 4).map((g) => (
+                  <div
+                    key={g.id}
+                    className="rounded-lg border border-border bg-muted/30 p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-primary">{g.trackingCode}</span>
+                      <span className="rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-semibold">
+                        {g.status}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-semibold text-foreground">{g.title}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {g.projectName} · {g.submittedAt}
+                    </p>
+                    {g.resolutionNotes ? (
+                      <p className="mt-2 rounded bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:text-emerald-200">
+                        <strong>Officer Opinion:</strong> {g.resolutionNotes}
+                      </p>
+                    ) : (
+                      <p className="mt-1.5 text-[11px] italic text-muted-foreground">
+                        Awaiting District Collector / LAO opinion
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
             </CardContent>
           </Card>
         </div>

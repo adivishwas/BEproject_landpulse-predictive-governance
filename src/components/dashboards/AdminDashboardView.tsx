@@ -27,6 +27,7 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
+import { GrievanceResolutionPanel } from "@/components/GrievanceResolutionPanel";
 import { RiskBadge, RoleBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -606,6 +607,8 @@ export function AdminDashboardView() {
           )}
         </CardContent>
       </Card>
+
+      <GrievanceResolutionPanel />
     </div>
   );
 }
