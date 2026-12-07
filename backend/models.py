@@ -197,6 +197,17 @@ class RegisterRequest(BaseModel):
     district: Optional[str] = None
 
 
+class AdminUserCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: RoleType = "officer"
+    department: Optional[str] = Field(default=None, max_length=160)
+    designation: Optional[str] = Field(default=None, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=32)
+    district: Optional[str] = Field(default=None, max_length=80)
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

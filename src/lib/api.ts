@@ -1277,4 +1277,20 @@ export const api = {
       })),
     };
   },
+
+  async createOfficialUser(payload: {
+    name: string;
+    email: string;
+    password: string;
+    role: "officer" | "admin" | "public";
+    district?: string | undefined;
+    department?: string | undefined;
+    designation?: string | undefined;
+    phone?: string | undefined;
+  }): Promise<BackendUserOut> {
+    return requestJson<BackendUserOut>("/users", {
+      method: "POST",
+      body: payload,
+    });
+  },
 };

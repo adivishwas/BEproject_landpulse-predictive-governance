@@ -1,6 +1,6 @@
-import { useState, type ChangeEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -8,11 +8,14 @@ import {
   BrainCircuit,
   Clock,
   Database,
+  Eye,
+  EyeOff,
   FolderKanban,
   Loader2,
   RefreshCw,
   Search,
   Upload,
+  UserPlus,
 } from "lucide-react";
 import {
   Bar,
@@ -31,7 +34,23 @@ import { GrievanceResolutionPanel } from "@/components/GrievanceResolutionPanel"
 import { RiskBadge, RoleBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -79,10 +98,21 @@ function DistrictDelayTooltip({
 }
 
 export function AdminDashboardView() {
+  const queryClient = useQueryClient();
   const { projects, projectsLoading, modelMetrics, retrainModel, settings } = useLandPulse();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isRetraining, setIsRetraining] = useState(false);
   const [userSearch, setUserSearch] = useState("");
+  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [showProvPassword, setShowProvPassword] = useState(false);
+  const [provRole, setProvRole] = useState<"officer" | "admin" | "public">("officer");
+  const [provName, setProvName] = useState("");
+  const [provEmail, setProvEmail] = useState("");
+  const [provPassword, setProvPassword] = useState("");
+  const [provDistrict, setProvDistrict] = useState("Pune");
+  const [provDepartment, setProvDepartment] = useState("");
+  const [provDesignation, setProvDesignation] = useState("");
 
   const adminDbQuery = useQuery({
     queryKey: ["adminDatabase"],
@@ -165,6 +195,49 @@ export function AdminDashboardView() {
       toast.error(err instanceof Error ? err.message : "Model retraining failed.");
     } finally {
       setIsRetraining(false);
+    }
+  };
+
+  const resetProvisionForm = () => {
+    setProvRole("officer");
+    setProvName("");
+    setProvEmail("");
+    setProvPassword("");
+    setProvDistrict("Pune");
+    setProvDepartment("");
+    setProvDesignation("");
+    setShowProvPassword(false);
+  };
+
+  const handleProvisionSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (provName.trim().length < 2 || !provEmail.trim() || provPassword.length < 6) {
+      toast.error("Please fill full name, valid email, and a password of at least 6 characters.");
+      return;
+    }
+
+    setProvisioning(true);
+    try {
+      const created = await api.createOfficialUser({
+        name: provName.trim(),
+        email: provEmail.trim(),
+        password: provPassword,
+        role: provRole,
+        district: provDistrict.trim() || undefined,
+        department: provDepartment.trim() || undefined,
+        designation: provDesignation.trim() || undefined,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["adminDatabase"] }),
+        queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+      ]);
+      toast.success(`Provisioned ${created.role} account '${created.email}' in SQL database.`);
+      resetProvisionForm();
+      setProvisionOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to provision official account.");
+    } finally {
+      setProvisioning(false);
     }
   };
 
@@ -507,6 +580,10 @@ export function AdminDashboardView() {
                 className="w-56 pl-8"
               />
             </div>
+            <Button size="sm" onClick={() => setProvisionOpen(true)}>
+              <UserPlus className="mr-1.5 h-3.5 w-3.5" />
+              Provision Officer / Admin
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -621,6 +698,137 @@ export function AdminDashboardView() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog
+        open={provisionOpen}
+        onOpenChange={(open) => {
+          setProvisionOpen(open);
+          if (!open) resetProvisionForm();
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-display">Provision Governance Account</DialogTitle>
+            <DialogDescription>
+              Create an official Government Officer or System Administrator account directly in the
+              cloud database and log it to the SHA-256 audit chain.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={(e) => void handleProvisionSubmit(e)} className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-role">Account Role</Label>
+                <Select
+                  value={provRole}
+                  onValueChange={(v) => setProvRole(v as "officer" | "admin" | "public")}
+                >
+                  <SelectTrigger id="prov-role">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="officer">Government Officer (LAO)</SelectItem>
+                    <SelectItem value="admin">Administrator</SelectItem>
+                    <SelectItem value="public">Public Citizen</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-district">Assigned District</Label>
+                <Input
+                  id="prov-district"
+                  value={provDistrict}
+                  onChange={(e) => setProvDistrict(e.target.value)}
+                  placeholder="e.g. Pune, Nashik"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-name">Full Name</Label>
+                <Input
+                  id="prov-name"
+                  required
+                  value={provName}
+                  onChange={(e) => setProvName(e.target.value)}
+                  placeholder="e.g. Meera Kulkarni"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-email">Official Email</Label>
+                <Input
+                  id="prov-email"
+                  type="email"
+                  required
+                  value={provEmail}
+                  onChange={(e) => setProvEmail(e.target.value)}
+                  placeholder="officer.pune@landpulse.gov.in"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-dept">Department (Optional)</Label>
+                <Input
+                  id="prov-dept"
+                  value={provDepartment}
+                  onChange={(e) => setProvDepartment(e.target.value)}
+                  placeholder="State Land Acquisition Authority"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-desig">Designation (Optional)</Label>
+                <Input
+                  id="prov-desig"
+                  value={provDesignation}
+                  onChange={(e) => setProvDesignation(e.target.value)}
+                  placeholder="District Collector / LAO"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-password">Initial Password</Label>
+              <div className="relative">
+                <Input
+                  id="prov-password"
+                  type={showProvPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={provPassword}
+                  onChange={(e) => setProvPassword(e.target.value)}
+                  placeholder="Min 6 characters"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowProvPassword((v) => !v)}
+                  aria-label={showProvPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  {showProvPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setProvisionOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={provisioning}>
+                {provisioning ? (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                ) : (
+                  <UserPlus className="mr-1.5 h-4 w-4" />
+                )}
+                {provisioning ? "Provisioning..." : "Create Account"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <GrievanceResolutionPanel />
     </div>

@@ -58,6 +58,7 @@ from ml_engine import (
     retrain_from_csv_bytes,
 )
 from models import (
+    AdminUserCreateRequest,
     AuditLog,
     AuditLogCreate,
     AuditLogOut,
@@ -1137,6 +1138,68 @@ def list_registered_users(
     """List all registered user accounts (Admin only, password hashes excluded)."""
     users = db.query(User).order_by(User.id.desc()).all()
     return [UserOut.model_validate(u) for u in users]
+
+
+@app.post("/api/users", response_model=UserOut, status_code=status.HTTP_201_CREATED, tags=["Admin"])
+def provision_governance_user(
+    payload: AdminUserCreateRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> UserOut:
+    """Admin-only endpoint to provision a Government Officer, Admin, or Citizen account."""
+    normalized_email = payload.email.strip().lower()
+    if "@" not in normalized_email or "." not in normalized_email.split("@")[-1]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please provide a valid email address.",
+        )
+
+    existing = db.query(User).filter(User.email == normalized_email).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    default_departments = {
+        "officer": "State Land Acquisition & R&R Authority",
+        "admin": "Ministry of Road Transport & Revenue Governance",
+        "public": "Citizen Portal",
+    }
+    default_designations = {
+        "officer": "Competent Authority (Land Acquisition)",
+        "admin": "System & Governance Administrator",
+        "public": "Registered Citizen",
+    }
+
+    new_user = User(
+        name=payload.name.strip(),
+        email=normalized_email,
+        hashed_password=hash_password(payload.password),
+        role=payload.role,
+        department=(payload.department or "").strip() or default_departments[payload.role],
+        designation=(payload.designation or "").strip() or default_designations[payload.role],
+        phone=(payload.phone or "").strip() or None,
+        district=(payload.district or "").strip() or None,
+        is_active=True,
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    create_audit_log(
+        db=db,
+        user_role=current_user.role,
+        action="OFFICIAL_USER_PROVISIONED",
+        details=(
+            f"Admin {current_user.email} provisioned {new_user.role} account "
+            f"{new_user.email} (id={new_user.id}, district={new_user.district or 'Statewide'})"
+        ),
+        project_id=None,
+        user_id=current_user.id,
+        user_email=current_user.email,
+    )
+    return UserOut.model_validate(new_user)
 
 
 @app.get("/api/admin/database", tags=["Admin"])
