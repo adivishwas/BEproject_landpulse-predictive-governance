@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowUpRight, MapPin } from "lucide-react";
+import { AlertOctagon, ArrowUpRight, Loader2, MapPin, Trees } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { RiskBadge } from "@/components/RiskBadge";
 import { Button } from "@/components/ui/button";
@@ -57,7 +57,7 @@ function projectCoord(lat: number, lng: number) {
 }
 
 function GisMapPage() {
-  const { projects, settings } = useLandPulse();
+  const { projects, projectsLoading, settings } = useLandPulse();
   const [riskFilter, setRiskFilter] = useState<"All" | "High" | "Medium" | "Low">("All");
   const [typeFilter, setTypeFilter] = useState<"All" | ProjectType>("All");
   const [selectedProject, setSelectedProject] = useState<LandProject | null>(null);
@@ -81,8 +81,9 @@ function GisMapPage() {
         <Card>
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle className="font-display text-base">
-                Geospatial Acquisition Overlay ({visibleProjects.length} corridors)
+              <CardTitle className="flex items-center gap-2 font-display text-base">
+                <span>Geospatial Acquisition Overlay ({visibleProjects.length} corridors)</span>
+                {projectsLoading && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
               </CardTitle>
               <CardDescription>
                 Filter pins by risk severity or infrastructure sector
@@ -130,10 +131,26 @@ function GisMapPage() {
               >
                 {/* Graticule grid */}
                 {[100, 200, 300, 400, 500, 600, 700].map((x) => (
-                  <line key={x} x1={x} y1={0} x2={x} y2={520} stroke="var(--border)" strokeDasharray="3 4" />
+                  <line
+                    key={x}
+                    x1={x}
+                    y1={0}
+                    x2={x}
+                    y2={520}
+                    stroke="var(--border)"
+                    strokeDasharray="3 4"
+                  />
                 ))}
                 {[80, 160, 240, 320, 400, 480].map((y) => (
-                  <line key={y} x1={0} y1={y} x2={800} y2={y} stroke="var(--border)" strokeDasharray="3 4" />
+                  <line
+                    key={y}
+                    x1={0}
+                    y1={y}
+                    x2={800}
+                    y2={y}
+                    stroke="var(--border)"
+                    strokeDasharray="3 4"
+                  />
                 ))}
 
                 {/* Stylized Western & Peninsular India Region Polygons */}
@@ -204,20 +221,14 @@ function GisMapPage() {
                         if (e.key === "Enter" || e.key === " ") setSelectedProject(proj);
                       }}
                     >
-                      {cat === "High" && (
-                        <circle r={16} fill={fill} fillOpacity={0.18} />
-                      )}
+                      {cat === "High" && <circle r={16} fill={fill} fillOpacity={0.18} />}
                       <circle
                         r={isSelected ? 11 : 8.5}
                         fill={fill}
                         stroke="var(--card)"
                         strokeWidth="2.5"
                       />
-                      <text
-                        x={12}
-                        y={4}
-                        className="fill-foreground text-[10px] font-semibold"
-                      >
+                      <text x={12} y={4} className="fill-foreground text-[10px] font-semibold">
                         {proj.district}
                       </text>
                     </g>
@@ -240,14 +251,19 @@ function GisMapPage() {
                     Low Risk (&lt;{lowT}%)
                   </span>
                 </div>
-                <span className="text-muted-foreground">Click any pin to open slide-over details</span>
+                <span className="text-muted-foreground">
+                  Click any pin to open slide-over details
+                </span>
               </div>
             </div>
           </CardContent>
         </Card>
       </div>
 
-      <Sheet open={Boolean(selectedProject)} onOpenChange={(open) => !open && setSelectedProject(null)}>
+      <Sheet
+        open={Boolean(selectedProject)}
+        onOpenChange={(open) => !open && setSelectedProject(null)}
+      >
         <SheetContent className="overflow-y-auto sm:max-w-md">
           {selectedProject && (
             <>
@@ -255,16 +271,25 @@ function GisMapPage() {
                 <div className="flex items-center gap-2">
                   <MapPin className="h-4 w-4 text-primary" />
                   <span className="font-mono text-xs text-muted-foreground">
-                    {selectedProject.id}
+                    {selectedProject.projectCode}
                   </span>
                 </div>
                 <SheetTitle className="font-display text-lg">{selectedProject.name}</SheetTitle>
                 <SheetDescription>
-                  {selectedProject.district}, {selectedProject.state} · {selectedProject.type}
+                  {selectedProject.district}, {selectedProject.state} ·{" "}
+                  {selectedProject.rawProjectType}
                 </SheetDescription>
               </SheetHeader>
 
               <div className="mt-6 space-y-5">
+                {selectedProject.corruptionFlag && (
+                  <div className="flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-400">
+                    <AlertOctagon className="h-4 w-4 shrink-0" />
+                    Valuation Anomaly ({selectedProject.deviationPct > 0 ? "+" : ""}
+                    {selectedProject.deviationPct.toFixed(1)}% vs Circle Rate)
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between rounded-lg border border-border bg-muted/50 p-4">
                   <div>
                     <p className="text-xs text-muted-foreground">ML Delay Prediction</p>
@@ -305,7 +330,9 @@ function GisMapPage() {
                   <div>
                     <div className="mb-1 flex justify-between text-xs">
                       <span className="text-muted-foreground">Compensation Disbursed</span>
-                      <span className="font-semibold">{selectedProject.compensationDisbursed}%</span>
+                      <span className="font-semibold">
+                        {selectedProject.compensationDisbursed}%
+                      </span>
                     </div>
                     <Progress value={selectedProject.compensationDisbursed} className="h-2" />
                   </div>
@@ -318,11 +345,18 @@ function GisMapPage() {
                   </div>
                 </div>
 
+                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Trees className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    Eco-Health Score
+                  </span>
+                  <span className="font-semibold text-foreground">
+                    {selectedProject.ecoSustainabilityScore}/100 · {selectedProject.ecoVerdict}
+                  </span>
+                </div>
+
                 <Button asChild className="w-full">
-                  <Link
-                    to="/projects/$projectId"
-                    params={{ projectId: selectedProject.id }}
-                  >
+                  <Link to="/projects/$projectId" params={{ projectId: selectedProject.id }}>
                     Open Full SHAP Explainability Report
                     <ArrowUpRight className="ml-1.5 h-4 w-4" />
                   </Link>

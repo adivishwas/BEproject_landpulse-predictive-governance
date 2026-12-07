@@ -36,11 +36,11 @@ def hash_password(plain_password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a plaintext password against a stored bcrypt hash."""
+    """Verify a plaintext password against a stored bcrypt hash safely."""
     try:
         password_bytes = plain_password.encode("utf-8")[:72]
         return bcrypt.checkpw(password_bytes, hashed_password.encode("utf-8"))
-    except (ValueError, TypeError):
+    except Exception:
         return False
 
 

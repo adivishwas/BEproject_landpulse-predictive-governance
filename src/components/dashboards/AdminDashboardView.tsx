@@ -1,13 +1,15 @@
 import { useState, type ChangeEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
+  AlertOctagon,
   AlertTriangle,
+  ArrowUpRight,
   BrainCircuit,
   Clock,
   FolderKanban,
+  Loader2,
   RefreshCw,
   Upload,
-  ArrowUpRight,
 } from "lucide-react";
 import {
   Bar,
@@ -36,16 +38,51 @@ import {
 import { useLandPulse } from "@/lib/landpulse-store";
 import { getRiskCategory } from "@/lib/risk-engine";
 
+interface DistrictDelayPoint {
+  id: string;
+  district: string;
+  projectName: string;
+  delayMonths: number;
+  riskScore: number;
+}
+
+function DistrictDelayTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload: DistrictDelayPoint }>;
+}) {
+  const item = payload?.[0]?.payload;
+  if (!active || !item) return null;
+
+  return (
+    <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-md">
+      <p className="font-display font-bold text-foreground">{item.district} District</p>
+      <p className="mt-0.5 text-muted-foreground">{item.projectName}</p>
+      <div className="mt-1.5 flex items-center justify-between gap-4 border-t border-border pt-1.5">
+        <span className="text-muted-foreground">Predicted Delay:</span>
+        <span className="font-mono font-bold text-foreground">{item.delayMonths} months</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-muted-foreground">Risk Score:</span>
+        <span className="font-mono font-semibold text-primary">{item.riskScore}/100</span>
+      </div>
+    </div>
+  );
+}
+
 export function AdminDashboardView() {
-  const { projects, modelMetrics, retrainModel, settings } = useLandPulse();
-  const [selectedCsv, setSelectedCsv] = useState<string>("mh_district_parcels_q4_2026.csv");
+  const { projects, projectsLoading, modelMetrics, retrainModel, settings } = useLandPulse();
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isRetraining, setIsRetraining] = useState(false);
 
   const lowT = settings.lowRiskThreshold;
   const highT = settings.highRiskThreshold;
 
+  // Strictly filter High-Risk Interventions to riskScore >= 70
   const highRiskProjects = projects
-    .filter((p) => getRiskCategory(p.riskScore, lowT, highT) === "High")
+    .filter((p) => p.riskScore >= 70)
     .sort((a, b) => b.riskScore - a.riskScore);
 
   const avgDelay =
@@ -54,8 +91,10 @@ export function AdminDashboardView() {
       : "0.0";
   const totalDisputes = projects.reduce((sum, p) => sum + p.activeLegalDisputes, 0);
 
-  const districtDelayData = projects.slice(0, 8).map((p) => ({
-    district: p.district.length > 10 ? `${p.district.slice(0, 9)}…` : p.district,
+  const districtDelayData: DistrictDelayPoint[] = projects.slice(0, 8).map((p) => ({
+    id: p.id,
+    district: p.district,
+    projectName: p.name,
     delayMonths: p.predictedDelayMonths,
     riskScore: p.riskScore,
   }));
@@ -71,24 +110,36 @@ export function AdminDashboardView() {
 
   const donutData = [
     { name: `High (>=${highT}%)`, value: riskCounts.High, color: "var(--risk-high)" },
-    { name: `Medium (${lowT}-${highT - 1}%)`, value: riskCounts.Medium, color: "var(--risk-medium)" },
+    {
+      name: `Medium (${lowT}-${highT - 1}%)`,
+      value: riskCounts.Medium,
+      color: "var(--risk-medium)",
+    },
     { name: `Low (<${lowT}%)`, value: riskCounts.Low, color: "var(--risk-low)" },
   ];
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) setSelectedCsv(file.name);
+    const file = e.target.files?.[0] ?? null;
+    setSelectedFile(file);
   };
 
-  const handleRetrain = () => {
+  const handleRetrain = async () => {
+    if (!selectedFile) {
+      toast.error("Please choose a .csv training batch file before retraining.");
+      return;
+    }
     setIsRetraining(true);
-    setTimeout(() => {
-      const updated = retrainModel(selectedCsv, 640);
-      setIsRetraining(false);
+    try {
+      const res = await retrainModel(selectedFile);
       toast.success(
-        `Model retrained to ${updated.version} · Accuracy ${updated.accuracy}% (audit logged)`,
+        `Model retrained to ${res.metrics.version} (+${res.addedRows} rows) · Accuracy ${res.metrics.accuracy}% · ROC-AUC ${res.metrics.rocAuc}`,
       );
-    }, 650);
+      setSelectedFile(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Model retraining failed.");
+    } finally {
+      setIsRetraining(false);
+    }
   };
 
   return (
@@ -140,7 +191,7 @@ export function AdminDashboardView() {
             <p className="mt-2 font-display text-3xl font-bold tabular-nums text-risk-low">
               {modelMetrics.accuracy.toFixed(1)}%
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 truncate text-xs text-muted-foreground">
               {modelMetrics.version} · ROC-AUC {modelMetrics.rocAuc}
             </p>
           </CardContent>
@@ -150,39 +201,51 @@ export function AdminDashboardView() {
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-7">
           <CardHeader>
-            <CardTitle className="font-display text-base">District-wise Delay Trend (Months)</CardTitle>
+            <CardTitle className="font-display text-base">
+              District-wise Delay Trend (Months)
+            </CardTitle>
             <CardDescription>Predicted schedule slippage across priority districts</CardDescription>
           </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={districtDelayData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="district" tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
-                <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "var(--card)",
-                    borderColor: "var(--border)",
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                  }}
-                />
-                <Bar dataKey="delayMonths" name="Predicted Delay (Months)" radius={[6, 6, 0, 0]}>
-                  {districtDelayData.map((entry) => (
-                    <Cell
-                      key={entry.district}
-                      fill={
-                        entry.riskScore >= highT
-                          ? "var(--risk-high)"
-                          : entry.riskScore >= lowT
-                            ? "var(--risk-medium)"
-                            : "var(--chart-1)"
-                      }
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent className="h-80">
+            {projectsLoading ? (
+              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Loading district projections...
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={districtDelayData}
+                  margin={{ top: 8, right: 12, left: -12, bottom: 45 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis
+                    dataKey="district"
+                    angle={-25}
+                    textAnchor="end"
+                    interval={0}
+                    height={65}
+                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                  />
+                  <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
+                  <Tooltip content={<DistrictDelayTooltip />} />
+                  <Bar dataKey="delayMonths" name="Predicted Delay (Months)" radius={[6, 6, 0, 0]}>
+                    {districtDelayData.map((entry) => (
+                      <Cell
+                        key={entry.id}
+                        fill={
+                          entry.riskScore >= highT
+                            ? "var(--risk-high)"
+                            : entry.riskScore >= lowT
+                              ? "var(--risk-medium)"
+                              : "var(--chart-1)"
+                        }
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </CardContent>
         </Card>
 
@@ -191,8 +254,8 @@ export function AdminDashboardView() {
             <CardTitle className="font-display text-base">Risk Category Distribution</CardTitle>
             <CardDescription>Portfolio split by governance risk threshold</CardDescription>
           </CardHeader>
-          <CardContent className="flex h-72 flex-col items-center justify-center">
-            <ResponsiveContainer width="100%" height={200}>
+          <CardContent className="flex h-80 flex-col items-center justify-center">
+            <ResponsiveContainer width="100%" height={205}>
               <PieChart>
                 <Pie
                   data={donutData}
@@ -218,7 +281,10 @@ export function AdminDashboardView() {
             </ResponsiveContainer>
             <div className="mt-2 flex flex-wrap justify-center gap-4 text-xs">
               {donutData.map((d) => (
-                <span key={d.name} className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <span
+                  key={d.name}
+                  className="inline-flex items-center gap-1.5 text-muted-foreground"
+                >
                   <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: d.color }} />
                   {d.name}: <strong className="text-foreground">{d.value}</strong>
                 </span>
@@ -231,8 +297,13 @@ export function AdminDashboardView() {
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-8">
           <CardHeader>
-            <CardTitle className="font-display text-base">High-Risk Projects Requiring Intervention</CardTitle>
-            <CardDescription>Click any project to open Explainable AI (SHAP) risk breakdown</CardDescription>
+            <CardTitle className="font-display text-base">
+              High-Risk Projects Requiring Intervention ({highRiskProjects.length})
+            </CardTitle>
+            <CardDescription>
+              Strictly filtered to corridors with Risk Score &ge; 70 · Click any project for SHAP
+              &amp; Eco-Health breakdown
+            </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <Table>
@@ -247,17 +318,27 @@ export function AdminDashboardView() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {projects.slice(0, 6).map((p) => (
+                {highRiskProjects.map((p) => (
                   <TableRow key={p.id}>
                     <TableCell className="font-medium">
-                      <Link
-                        to="/projects/$projectId"
-                        params={{ projectId: p.id }}
-                        className="hover:text-primary hover:underline"
-                      >
-                        {p.name}
-                      </Link>
-                      <span className="block font-mono text-[11px] text-muted-foreground">{p.id}</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          to="/projects/$projectId"
+                          params={{ projectId: p.id }}
+                          className="hover:text-primary hover:underline"
+                        >
+                          {p.name}
+                        </Link>
+                        {p.corruptionFlag && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-400">
+                            <AlertOctagon className="h-3 w-3" />
+                            Valuation Anomaly
+                          </span>
+                        )}
+                      </div>
+                      <span className="block font-mono text-[11px] text-muted-foreground">
+                        {p.projectCode}
+                      </span>
                     </TableCell>
                     <TableCell>{p.district}</TableCell>
                     <TableCell className="tabular-nums">{p.activeLegalDisputes}</TableCell>
@@ -280,6 +361,18 @@ export function AdminDashboardView() {
                     </TableCell>
                   </TableRow>
                 ))}
+                {highRiskProjects.length === 0 && (
+                  <TableRow>
+                    <TableCell
+                      colSpan={6}
+                      className="py-8 text-center text-xs text-muted-foreground"
+                    >
+                      {projectsLoading
+                        ? "Loading high-risk corridors..."
+                        : "No corridors currently exceed Risk Score >= 70."}
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </CardContent>
@@ -287,8 +380,10 @@ export function AdminDashboardView() {
 
         <Card className="lg:col-span-4">
           <CardHeader>
-            <CardTitle className="font-display text-base">Model Ops & Retraining</CardTitle>
-            <CardDescription>{modelMetrics.version} · {modelMetrics.trainingRows.toLocaleString("en-IN")} parcels</CardDescription>
+            <CardTitle className="font-display text-base">Model Ops &amp; Retraining</CardTitle>
+            <CardDescription>
+              {modelMetrics.version} · {modelMetrics.trainingRows.toLocaleString("en-IN")} parcels
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-3 gap-2">
@@ -315,22 +410,24 @@ export function AdminDashboardView() {
             <div className="rounded-lg border border-dashed border-border p-3.5">
               <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-foreground">
                 <Upload className="h-4 w-4 shrink-0 text-primary" />
-                <span className="truncate">{selectedCsv}</span>
-                <input
-                  type="file"
-                  accept=".csv"
-                  className="hidden"
-                  onChange={handleFileChange}
-                />
+                <span className="truncate">
+                  {selectedFile ? selectedFile.name : "Select RFCTLARR CSV training batch..."}
+                </span>
+                <input type="file" accept=".csv" className="hidden" onChange={handleFileChange} />
               </label>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Click to attach a district parcel CSV batch for incremental retraining.
+                Attach a `.csv` file with RFCTLARR features + `delay_months` / `is_delayed` to
+                retrain XGBoost live.
               </p>
             </div>
 
-            <Button className="w-full" onClick={handleRetrain} disabled={isRetraining}>
+            <Button
+              className="w-full"
+              onClick={() => void handleRetrain()}
+              disabled={isRetraining || !selectedFile}
+            >
               <RefreshCw className={`mr-2 h-4 w-4 ${isRetraining ? "animate-spin" : ""}`} />
-              {isRetraining ? "Retraining Ensemble..." : "Retrain Model"}
+              {isRetraining ? "Training XGBoost Models..." : "Retrain Model"}
             </Button>
 
             <p className="text-[11px] text-muted-foreground">

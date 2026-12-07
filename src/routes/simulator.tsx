@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { RotateCcw, Save, ShieldAlert } from "lucide-react";
+import { CheckCircle2, Loader2, RotateCcw, Save, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { RiskBadge } from "@/components/RiskBadge";
@@ -15,8 +15,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { api, type MLPredictResult } from "@/lib/api";
 import { useLandPulse } from "@/lib/landpulse-store";
-import { computeRiskAssessment, getRiskCategory } from "@/lib/risk-engine";
+import { getRiskCategory } from "@/lib/risk-engine";
 
 export const Route = createFileRoute("/simulator")({
   head: () => ({
@@ -46,6 +47,7 @@ function RiskGauge({
   delayMonths,
   lowT,
   highT,
+  loading = false,
 }: {
   label: string;
   score: number;
@@ -53,6 +55,7 @@ function RiskGauge({
   delayMonths: number;
   lowT: number;
   highT: number;
+  loading?: boolean;
 }) {
   const cat = getRiskCategory(score, lowT, highT);
   const strokeColor =
@@ -63,11 +66,17 @@ function RiskGauge({
         : "var(--risk-low)";
   const radius = 56;
   const circumference = Math.PI * radius;
-  const dashOffset = circumference * (1 - score / 100);
+  const clamped = Math.max(0, Math.min(100, score));
+  const dashOffset = circumference * (1 - clamped / 100);
 
   return (
-    <div className="flex flex-col items-center rounded-xl border border-border bg-card p-5 text-center">
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+    <div className="relative flex flex-col items-center rounded-xl border border-border bg-card p-5 text-center">
+      <div className="flex items-center gap-1.5">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          {label}
+        </p>
+        {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
+      </div>
       <svg viewBox="0 0 140 82" className="mt-3 w-44">
         <path
           d="M 14 70 A 56 56 0 0 1 126 70"
@@ -92,7 +101,7 @@ function RiskGauge({
           textAnchor="middle"
           className="fill-foreground font-display text-2xl font-bold"
         >
-          {score}
+          {Math.round(score)}
         </text>
       </svg>
       <RiskBadge score={score} lowThreshold={lowT} highThreshold={highT} className="mt-1" />
@@ -105,8 +114,16 @@ function RiskGauge({
 }
 
 function SimulatorPage() {
-  const { projects, currentUser, settings, logAudit } = useLandPulse();
-  const [selectedId, setSelectedId] = useState(projects[0]?.id ?? "LP-MH-001");
+  const { projects, projectsLoading, currentUser, settings, logAudit } = useLandPulse();
+  const [selectedId, setSelectedId] = useState<string>("");
+
+  useEffect(() => {
+    if (projects.length > 0 && !projects.some((p) => p.id === selectedId)) {
+      const first = projects[0];
+      if (first) setSelectedId(first.id);
+    }
+  }, [projects, selectedId]);
+
   const selected = projects.find((p) => p.id === selectedId) ?? projects[0];
 
   const [comp, setComp] = useState(selected?.compensationDisbursed ?? 44);
@@ -114,13 +131,77 @@ function SimulatorPage() {
   const [docs, setDocs] = useState(selected?.documentationScore ?? 58);
   const [responsiveness, setResponsiveness] = useState(selected?.stakeholderResponsiveness ?? 4);
 
+  const [simResult, setSimResult] = useState<MLPredictResult | null>(null);
+  const [isSimulating, setIsSimulating] = useState(false);
+  const [isLogging, setIsLogging] = useState(false);
+  const lastSyncedIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || lastSyncedIdRef.current === selected.id) return;
+    lastSyncedIdRef.current = selected.id;
     setComp(selected.compensationDisbursed);
     setDisputes(selected.activeLegalDisputes);
     setDocs(selected.documentationScore);
     setResponsiveness(selected.stakeholderResponsiveness);
-  }, [selectedId]);
+    setSimResult({
+      riskScore: selected.riskScore,
+      delayProbability: selected.delayProbability / 100,
+      delayProbabilityPct: selected.delayProbability,
+      predictedDelayMonths: selected.predictedDelayMonths,
+      riskLevel: getRiskCategory(
+        selected.riskScore,
+        settings.lowRiskThreshold,
+        settings.highRiskThreshold,
+      ),
+      mitigationRecommendations: [],
+      modelVersion: "XGBoost",
+    });
+  }, [selected, settings.lowRiskThreshold, settings.highRiskThreshold]);
+
+  // Debounced 250ms call to live POST /api/ml/predict
+  useEffect(() => {
+    if (!selected) return;
+    let cancelled = false;
+    setIsSimulating(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.predictRisk({
+          area_hectares: selected.landAreaHectares,
+          acquired_hectares: Number(((selected.landAreaHectares * comp) / 100).toFixed(1)),
+          affected_families: selected.affectedFamilies,
+          sia_completed: selected.siaCompleted,
+          sia_skipped: selected.siaSkipped,
+          section_11_issued: selected.section11Issued,
+          consent_percentage: Math.min(99, Math.max(10, responsiveness * 10)),
+          litigation_cases: disputes,
+          pending_mutation_pct: Math.max(0, 100 - docs),
+          environmental_clearance_status: selected.environmentalClearanceStatus,
+          forest_land_pct: selected.forestLandPct,
+          wildlife_corridor_km: selected.wildlifeCorridorKm,
+          agricultural_land_pct: selected.agriculturalLandPct,
+          circle_rate_per_hectare: selected.circleRatePerHectare,
+          compensation_per_hectare: selected.compensationPerHectare,
+          compensation_deviation_pct: selected.deviationPct,
+        });
+        if (!cancelled) {
+          setSimResult(res);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : "Live ML prediction unavailable";
+          toast.error(msg, { id: "sim-predict-err" });
+        }
+      } finally {
+        if (!cancelled) setIsSimulating(false);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [selected, comp, disputes, docs, responsiveness]);
 
   if (currentUser?.role === "public") {
     return (
@@ -129,7 +210,7 @@ function SimulatorPage() {
           <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
             <ShieldAlert className="h-8 w-8 text-risk-medium" />
             <p className="font-display text-base font-bold">
-              Restricted to Admin & Government Officer Roles
+              Restricted to Admin &amp; Government Officer Roles
             </p>
             <p className="max-w-md text-sm text-muted-foreground">
               The policy simulation sandbox is available for ML Administrators and District
@@ -141,38 +222,31 @@ function SimulatorPage() {
     );
   }
 
+  if (projectsLoading && !selected) {
+    return (
+      <AppShell
+        title="What-If Simulation Sandbox"
+        subtitle="Adjust policy levers to forecast real-time delay probability and risk score shifts"
+      >
+        <div className="flex items-center justify-center py-20 text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          Loading corridors for XGBoost simulation...
+        </div>
+      </AppShell>
+    );
+  }
+
   if (!selected) return null;
 
   const lowT = settings.lowRiskThreshold;
   const highT = settings.highRiskThreshold;
 
-  const baseline = computeRiskAssessment(
-    {
-      compensationDisbursed: selected.compensationDisbursed,
-      activeLegalDisputes: selected.activeLegalDisputes,
-      documentationScore: selected.documentationScore,
-      affectedFamilies: selected.affectedFamilies,
-      landAreaHectares: selected.landAreaHectares,
-      lifecycleStage: selected.lifecycleStage,
-      stakeholderResponsiveness: selected.stakeholderResponsiveness,
-    },
-    { low: lowT, high: highT },
-  );
+  const simulatedRisk = simResult?.riskScore ?? selected.riskScore;
+  const simulatedDelayProb = simResult?.delayProbabilityPct ?? selected.delayProbability;
+  const simulatedDelayMonths = simResult?.predictedDelayMonths ?? selected.predictedDelayMonths;
 
-  const simulated = computeRiskAssessment(
-    {
-      compensationDisbursed: comp,
-      activeLegalDisputes: disputes,
-      documentationScore: docs,
-      affectedFamilies: selected.affectedFamilies,
-      landAreaHectares: selected.landAreaHectares,
-      lifecycleStage: selected.lifecycleStage,
-      stakeholderResponsiveness: responsiveness,
-    },
-    { low: lowT, high: highT },
-  );
-
-  const delta = simulated.riskScore - baseline.riskScore;
+  const delta = Number((simulatedRisk - selected.riskScore).toFixed(1));
+  const monthsSaved = Number((selected.predictedDelayMonths - simulatedDelayMonths).toFixed(1));
 
   const handleReset = () => {
     setComp(selected.compensationDisbursed);
@@ -181,20 +255,26 @@ function SimulatorPage() {
     setResponsiveness(selected.stakeholderResponsiveness);
   };
 
-  const handleSaveSimulation = () => {
-    logAudit({
-      actionType: "Simulation",
-      target: selected.name,
-      summary: `Simulated Comp ${comp}%, Disputes ${disputes}, Docs ${docs}%, Stakeholder ${responsiveness}/10 -> Risk ${simulated.riskScore}/100.`,
-      riskDelta: `${delta > 0 ? "+" : ""}${delta} pts`,
-    });
-    toast.success("Simulation scenario saved to History & Audit Logs.");
+  const handleSaveSimulation = async () => {
+    setIsLogging(true);
+    try {
+      await logAudit({
+        action: "SIMULATION",
+        projectId: selected.numericId,
+        details: `Simulated Comp ${comp}%, Disputes ${disputes}, Docs ${docs}%, Stakeholder ${responsiveness}/10 -> Live XGBoost Risk ${simulatedRisk}/100 (Delay ${simulatedDelayMonths} mo, Delta ${delta > 0 ? "+" : ""}${delta} pts).`,
+      });
+      toast.success("Simulation scenario saved to History & Audit Logs.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to log simulation scenario.");
+    } finally {
+      setIsLogging(false);
+    }
   };
 
   return (
     <AppShell
       title="What-If Simulation Sandbox"
-      subtitle="Adjust policy levers to forecast real-time delay probability and risk score shifts"
+      subtitle="Adjust policy levers to forecast real-time XGBoost delay probability and risk score shifts"
     >
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-5">
@@ -205,7 +285,7 @@ function SimulatorPage() {
           <CardContent className="space-y-6">
             <div className="space-y-1.5">
               <Label>Target Infrastructure Project</Label>
-              <Select value={selectedId} onValueChange={setSelectedId}>
+              <Select value={selected.id} onValueChange={setSelectedId}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -224,18 +304,24 @@ function SimulatorPage() {
                 <span>Compensation Disbursed (%)</span>
                 <span className="font-mono font-semibold text-primary">{comp}%</span>
               </div>
-              <Slider value={[comp]} min={0} max={100} step={1} onValueChange={(v) => setComp(v[0] ?? comp)} />
+              <Slider
+                value={[comp]}
+                min={0}
+                max={100}
+                step={1}
+                onValueChange={(v) => setComp(v[0] ?? comp)}
+              />
             </div>
 
             <div className="space-y-2.5">
               <div className="flex justify-between text-xs font-medium">
-                <span>Active Legal Disputes (0–50)</span>
+                <span>Active Legal Disputes (0–60)</span>
                 <span className="font-mono font-semibold text-primary">{disputes}</span>
               </div>
               <Slider
                 value={[disputes]}
                 min={0}
-                max={50}
+                max={60}
                 step={1}
                 onValueChange={(v) => setDisputes(v[0] ?? disputes)}
               />
@@ -246,7 +332,13 @@ function SimulatorPage() {
                 <span>Documentation Completeness (%)</span>
                 <span className="font-mono font-semibold text-primary">{docs}%</span>
               </div>
-              <Slider value={[docs]} min={0} max={100} step={1} onValueChange={(v) => setDocs(v[0] ?? docs)} />
+              <Slider
+                value={[docs]}
+                min={0}
+                max={100}
+                step={1}
+                onValueChange={(v) => setDocs(v[0] ?? docs)}
+              />
             </div>
 
             <div className="space-y-2.5">
@@ -268,9 +360,17 @@ function SimulatorPage() {
                 <RotateCcw className="mr-1.5 h-4 w-4" />
                 Reset
               </Button>
-              <Button onClick={handleSaveSimulation} className="flex-1">
-                <Save className="mr-1.5 h-4 w-4" />
-                Log Scenario
+              <Button
+                onClick={() => void handleSaveSimulation()}
+                disabled={isLogging}
+                className="flex-1"
+              >
+                {isLogging ? (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="mr-1.5 h-4 w-4" />
+                )}
+                {isLogging ? "Logging..." : "Log Scenario"}
               </Button>
             </div>
           </CardContent>
@@ -280,19 +380,20 @@ function SimulatorPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <RiskGauge
               label="Original Baseline Risk"
-              score={baseline.riskScore}
-              delayProb={baseline.delayProbability}
-              delayMonths={baseline.predictedDelayMonths}
+              score={selected.riskScore}
+              delayProb={selected.delayProbability}
+              delayMonths={selected.predictedDelayMonths}
               lowT={lowT}
               highT={highT}
             />
             <RiskGauge
               label="Simulated Risk Outcome"
-              score={simulated.riskScore}
-              delayProb={simulated.delayProbability}
-              delayMonths={simulated.predictedDelayMonths}
+              score={simulatedRisk}
+              delayProb={simulatedDelayProb}
+              delayMonths={simulatedDelayMonths}
               lowT={lowT}
               highT={highT}
+              loading={isSimulating}
             />
           </div>
 
@@ -300,36 +401,50 @@ function SimulatorPage() {
             <CardHeader>
               <CardTitle className="font-display text-base">Simulation Impact Summary</CardTitle>
               <CardDescription>
-                Net change against {selected.name} baseline ({selected.district})
+                Live XGBoost delta against {selected.name} baseline ({selected.district})
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-4 sm:grid-cols-3">
-              <div className="rounded-lg bg-muted p-4">
-                <p className="text-xs text-muted-foreground">Risk Score Delta</p>
-                <p
-                  className={`mt-1 font-display text-2xl font-bold tabular-nums ${
-                    delta < 0
-                      ? "text-risk-low"
-                      : delta > 0
-                        ? "text-risk-high"
-                        : "text-foreground"
-                  }`}
-                >
-                  {delta > 0 ? `+${delta}` : delta} pts
-                </p>
-              </div>
-              <div className="rounded-lg bg-muted p-4">
-                <p className="text-xs text-muted-foreground">Delay Months Saved</p>
-                <p className="mt-1 font-display text-2xl font-bold tabular-nums text-foreground">
-                  {(baseline.predictedDelayMonths - simulated.predictedDelayMonths).toFixed(1)} mo
-                </p>
-              </div>
-              <div className="rounded-lg bg-muted p-4">
-                <p className="text-xs text-muted-foreground">Projected Category</p>
-                <div className="mt-2">
-                  <RiskBadge score={simulated.riskScore} lowThreshold={lowT} highThreshold={highT} />
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div className="rounded-lg bg-muted p-4">
+                  <p className="text-xs text-muted-foreground">Risk Score Delta</p>
+                  <p
+                    className={`mt-1 font-display text-2xl font-bold tabular-nums ${
+                      delta < 0 ? "text-risk-low" : delta > 0 ? "text-risk-high" : "text-foreground"
+                    }`}
+                  >
+                    {delta > 0 ? `+${delta}` : delta} pts
+                  </p>
+                </div>
+                <div className="rounded-lg bg-muted p-4">
+                  <p className="text-xs text-muted-foreground">Delay Months Saved</p>
+                  <p className="mt-1 font-display text-2xl font-bold tabular-nums text-foreground">
+                    {monthsSaved.toFixed(1)} mo
+                  </p>
+                </div>
+                <div className="rounded-lg bg-muted p-4">
+                  <p className="text-xs text-muted-foreground">Projected Category</p>
+                  <div className="mt-2">
+                    <RiskBadge score={simulatedRisk} lowThreshold={lowT} highThreshold={highT} />
+                  </div>
                 </div>
               </div>
+
+              {simResult && simResult.mitigationRecommendations.length > 0 && (
+                <div className="border-t border-border pt-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Live Policy Recommendations ({simResult.modelVersion})
+                  </p>
+                  <ul className="space-y-2">
+                    {simResult.mitigationRecommendations.slice(0, 3).map((rec, i) => (
+                      <li key={i} className="flex items-start gap-2 text-xs text-foreground/90">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                        <span>{rec}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

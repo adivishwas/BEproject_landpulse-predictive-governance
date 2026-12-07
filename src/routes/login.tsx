@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Building2, Shield, Users, ArrowRight } from "lucide-react";
+import { Building2, Shield, Users, ArrowRight, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { PublicNavbar } from "@/components/PublicNavbar";
 import { Button } from "@/components/ui/button";
@@ -44,13 +44,15 @@ function LoginPage() {
   const navigate = useNavigate();
 
   const [email, setEmail] = useState("admin@landpulse.gov.in");
-  const [password, setPassword] = useState("admin123");
+  const [password, setPassword] = useState("Admin@123");
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [demoLoadingRole, setDemoLoadingRole] = useState<UserRole | null>(null);
 
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
-  const [regRole, setRegRole] = useState<UserRole>("officer");
+  const [regRole, setRegRole] = useState<UserRole>("public");
   const [regDistrict, setRegDistrict] = useState("Pune");
 
   useEffect(() => {
@@ -59,50 +61,76 @@ function LoginPage() {
     }
   }, [hydrated, currentUser, navigate]);
 
-  const handleLogin = (e: FormEvent) => {
+  const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = login(email, password);
-    if (!res.ok) {
-      setError(res.error ?? "Sign-in failed.");
-      return;
+    setSubmitting(true);
+    try {
+      const res = await login(email, password);
+      if (!res.ok) {
+        const msg = res.error ?? "Sign-in failed.";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      toast.success("Signed in to LandPulse AI");
+      void navigate({ to: "/dashboard" });
+    } finally {
+      setSubmitting(false);
     }
-    toast.success("Signed in to LandPulse AI");
-    void navigate({ to: "/dashboard" });
   };
 
-  const handleRegister = (e: FormEvent) => {
+  const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!regName.trim() || !regEmail.trim() || regPassword.length < 6) {
       setError("Please fill all fields (password must be at least 6 characters).");
       return;
     }
-    const res = register({
-      name: regName,
-      email: regEmail,
-      password: regPassword,
-      role: regRole,
-      district: regDistrict,
-    });
-    if (!res.ok) {
-      setError(res.error ?? "Registration failed.");
-      return;
+    setSubmitting(true);
+    try {
+      const res = await register({
+        name: regName,
+        email: regEmail,
+        password: regPassword,
+        role: regRole,
+        district: regDistrict,
+      });
+      if (!res.ok) {
+        const msg = res.error ?? "Registration failed.";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      toast.success("Account created and signed in");
+      void navigate({ to: "/dashboard" });
+    } finally {
+      setSubmitting(false);
     }
-    toast.success("Account created and signed in");
-    void navigate({ to: "/dashboard" });
   };
 
-  const handleDemo = (role: UserRole) => {
-    demoLogin(role);
-    const label =
-      role === "admin"
-        ? "Admin (ML Ops)"
-        : role === "officer"
-          ? "Government Officer (LAO)"
-          : "Public (Citizen)";
-    toast.success(`Signed in as ${label}`);
-    void navigate({ to: "/dashboard" });
+  const handleDemo = async (role: UserRole) => {
+    setError(null);
+    setDemoLoadingRole(role);
+    try {
+      const res = await demoLogin(role);
+      if (!res.ok) {
+        const msg = res.error ?? "Demo login failed. Ensure FastAPI backend is running.";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      const label =
+        role === "admin"
+          ? "Admin (ML Ops)"
+          : role === "officer"
+            ? "Government Officer (LAO)"
+            : "Public (Citizen)";
+      toast.success(`Signed in as ${label}`);
+      void navigate({ to: "/dashboard" });
+    } finally {
+      setDemoLoadingRole(null);
+    }
   };
 
   return (
@@ -115,25 +143,31 @@ function LoginPage() {
             Quick Demo Login
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Jump directly into any governance persona with pre-loaded data and role permissions.
+            Jump directly into any governance persona via live JWT authentication against the
+            LandPulse FastAPI server.
           </p>
 
           <div className="mt-6 space-y-3">
             <button
               type="button"
-              onClick={() => handleDemo("admin")}
-              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50"
+              disabled={demoLoadingRole !== null || submitting}
+              onClick={() => void handleDemo("admin")}
+              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50 disabled:opacity-60"
             >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Shield className="h-5 w-5" />
+                {demoLoadingRole === "admin" ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Shield className="h-5 w-5" />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="font-display text-sm font-bold text-foreground">
                   1. Admin (System & ML Administrator)
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Executive KPIs, Model Ops retraining, What-If Simulator, full audit logs & API
-                  controls.
+                  Executive KPIs, Model Ops retraining, What-If Simulator, full audit logs &amp;
+                  anti-corruption verification.
                 </p>
               </div>
               <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -141,19 +175,24 @@ function LoginPage() {
 
             <button
               type="button"
-              onClick={() => handleDemo("officer")}
-              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50"
+              disabled={demoLoadingRole !== null || submitting}
+              onClick={() => void handleDemo("officer")}
+              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50 disabled:opacity-60"
             >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-risk-medium-bg text-risk-medium">
-                <Building2 className="h-5 w-5" />
+                {demoLoadingRole === "officer" ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Building2 className="h-5 w-5" />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="font-display text-sm font-bold text-foreground">
                   2. Government Officer (District Collector / LAO)
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  District risk queue, Bottleneck analytics, Add Project Assessment modal & What-If
-                  Sandbox.
+                  District risk queue, Eco-Health Advisor, Add Project Assessment modal &amp;
+                  What-If Sandbox.
                 </p>
               </div>
               <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -161,18 +200,23 @@ function LoginPage() {
 
             <button
               type="button"
-              onClick={() => handleDemo("public")}
-              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50"
+              disabled={demoLoadingRole !== null || submitting}
+              onClick={() => void handleDemo("public")}
+              className="flex w-full items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-accent/50 disabled:opacity-60"
             >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-risk-low-bg text-risk-low">
-                <Users className="h-5 w-5" />
+                {demoLoadingRole === "public" ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Users className="h-5 w-5" />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="font-display text-sm font-bold text-foreground">
                   3. Public (Citizen / Affected Landowner)
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Project transparency search, compensation & R&R progress bars, and grievance
+                  Public Compensation Transparency Ledger, R&amp;R progress bars, and grievance
                   submission.
                 </p>
               </div>
@@ -186,7 +230,7 @@ function LoginPage() {
             <CardHeader>
               <CardTitle className="font-display text-xl">Portal Authentication</CardTitle>
               <CardDescription>
-                Sign in with your credentials or register a local prototype account.
+                Sign in with your JWT-verified credentials or register a citizen portal account.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -203,7 +247,7 @@ function LoginPage() {
                 )}
 
                 <TabsContent value="login" className="mt-4">
-                  <form onSubmit={handleLogin} className="space-y-4">
+                  <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
                     <div className="space-y-1.5">
                       <Label htmlFor="login-email">Official / Citizen Email</Label>
                       <Input
@@ -225,17 +269,18 @@ function LoginPage() {
                         onChange={(e) => setPassword(e.target.value)}
                       />
                     </div>
-                    <Button type="submit" className="w-full">
-                      Sign In to Portal
+                    <Button type="submit" className="w-full" disabled={submitting}>
+                      {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                      {submitting ? "Signing In..." : "Sign In to Portal"}
                     </Button>
                     <p className="text-center text-xs text-muted-foreground">
-                      Demo credentials pre-filled: admin@landpulse.gov.in / admin123
+                      Demo credentials pre-filled: admin@landpulse.gov.in / Admin@123
                     </p>
                   </form>
                 </TabsContent>
 
                 <TabsContent value="register" className="mt-4">
-                  <form onSubmit={handleRegister} className="space-y-4">
+                  <form onSubmit={(e) => void handleRegister(e)} className="space-y-4">
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-name">Full Name</Label>
@@ -266,7 +311,7 @@ function LoginPage() {
                         required
                         value={regEmail}
                         onChange={(e) => setRegEmail(e.target.value)}
-                        placeholder="sanjay@maharashtra.gov.in"
+                        placeholder="sanjay@example.in"
                       />
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2">
@@ -277,9 +322,11 @@ function LoginPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="admin">Admin (ML Ops)</SelectItem>
-                            <SelectItem value="officer">Government Officer (LAO)</SelectItem>
                             <SelectItem value="public">Public (Citizen)</SelectItem>
+                            <SelectItem value="officer">
+                              Government Officer (Admin Provisioned)
+                            </SelectItem>
+                            <SelectItem value="admin">Admin (Admin Provisioned)</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -296,9 +343,14 @@ function LoginPage() {
                         />
                       </div>
                     </div>
-                    <Button type="submit" className="w-full">
-                      Create Account & Enter Portal
+                    <Button type="submit" className="w-full" disabled={submitting}>
+                      {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                      {submitting ? "Creating Account..." : "Create Account & Enter Portal"}
                     </Button>
+                    <p className="text-center text-xs text-muted-foreground">
+                      Self-registration provisions a Public Citizen account; Officer &amp; Admin
+                      accounts are provisioned by system administrators.
+                    </p>
                   </form>
                 </TabsContent>
               </Tabs>

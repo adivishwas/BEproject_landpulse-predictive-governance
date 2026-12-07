@@ -1,17 +1,28 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
-  buildInitialProjects,
+  api,
+  ApiError,
+  clearStoredToken,
+  getStoredToken,
+  mapUserFromApi,
+  setOnUnauthorized,
+  setStoredToken,
+  type ProjectCreatePayload,
+  type RetrainResponse,
+} from "./api";
+import {
   DEMO_USERS,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_GRIEVANCES,
   INITIAL_MODEL_METRICS,
-  INITIAL_NOTIFICATIONS,
   INITIAL_SETTINGS,
   type AppSettings,
   type AuditLogEntry,
@@ -22,70 +33,64 @@ import {
   type UserProfile,
   type UserRole,
 } from "./landpulse-data";
-import {
-  computeRiskAssessment,
-  type LifecycleStage,
-  type ProjectType,
-} from "./risk-engine";
 
-const STORAGE_KEY = "landpulse_ai_state_v1";
+const SETTINGS_STORAGE_KEY = "landpulse_ui_settings_v1";
 
-interface PersistedState {
-  currentUserId: string | null;
-  users: UserProfile[];
-  projects: LandProject[];
-  grievances: GrievanceRecord[];
-  auditLogs: AuditLogEntry[];
-  modelMetrics: ModelMetrics;
-  settings: AppSettings;
-  notifications: NotificationItem[];
-}
+const DEMO_PASSWORDS: Record<UserRole, string> = {
+  admin: "Admin@123",
+  officer: "Officer@123",
+  public: "Public@123",
+};
 
-export interface NewProjectInput {
-  name: string;
-  district: string;
-  state: string;
-  type: ProjectType;
-  landAreaHectares: number;
-  affectedFamilies: number;
-  compensationDisbursed: number;
-  activeLegalDisputes: number;
-  documentationScore: number;
-  stakeholderResponsiveness: number;
-  lifecycleStage: LifecycleStage;
-  lat: number;
-  lng: number;
+interface AuthActionResult {
+  ok: boolean;
+  error?: string;
 }
 
 interface LandPulseContextValue {
   hydrated: boolean;
   currentUser: UserProfile | null;
   projects: LandProject[];
+  projectsLoading: boolean;
   grievances: GrievanceRecord[];
+  grievancesLoading: boolean;
   auditLogs: AuditLogEntry[];
+  auditLogsLoading: boolean;
   modelMetrics: ModelMetrics;
   settings: AppSettings;
   notifications: NotificationItem[];
-  login: (email: string, password: string) => { ok: boolean; error?: string };
+  login: (email: string, password: string) => Promise<AuthActionResult>;
   register: (input: {
     name: string;
     email: string;
     password: string;
-    role: UserRole;
+    role?: UserRole;
     district: string;
-  }) => { ok: boolean; error?: string };
-  demoLogin: (role: UserRole) => void;
+  }) => Promise<AuthActionResult>;
+  demoLogin: (role: UserRole) => Promise<AuthActionResult>;
   logout: () => void;
-  updateProfile: (patch: Partial<Pick<UserProfile, "name" | "district" | "department" | "phone">>) => void;
-  changePassword: (currentPassword: string, newPassword: string) => { ok: boolean; error?: string };
-  addProject: (input: NewProjectInput) => LandProject;
+  updateProfile: (patch: {
+    name?: string;
+    district?: string;
+    department?: string;
+    designation?: string;
+    phone?: string;
+  }) => Promise<AuthActionResult>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<AuthActionResult>;
+  addProject: (input: ProjectCreatePayload) => Promise<LandProject>;
   submitGrievance: (input: {
-    projectId: string;
-    category: GrievanceRecord["category"];
+    projectId: number | null;
+    category: string;
+    title: string;
     description: string;
-  }) => GrievanceRecord;
-  logAudit: (entry: Omit<AuditLogEntry, "id" | "timestamp" | "actorName" | "actorRole">) => void;
-  retrainModel: (fileName: string, extraRows: number) => ModelMetrics;
+    priority?: "Low" | "Medium" | "High" | "Critical";
+  }) => Promise<void>;
+  logAudit: (entry: {
+    action: string;
+    projectId?: number | null;
+    details: string;
+  }) => Promise<void>;
+  retrainModel: (file: File) => Promise<RetrainResponse>;
   updateSettings: (patch: Partial<AppSettings>) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
@@ -93,322 +98,445 @@ interface LandPulseContextValue {
 
 const LandPulseContext = createContext<LandPulseContextValue | null>(null);
 
-function makeDefaultState(): PersistedState {
-  return {
-    currentUserId: null,
-    users: [DEMO_USERS.admin, DEMO_USERS.officer, DEMO_USERS.public],
-    projects: buildInitialProjects(),
-    grievances: INITIAL_GRIEVANCES,
-    auditLogs: INITIAL_AUDIT_LOGS,
-    modelMetrics: INITIAL_MODEL_METRICS,
-    settings: INITIAL_SETTINGS,
-    notifications: INITIAL_NOTIFICATIONS,
-  };
-}
-
-function formatNow(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const min = String(d.getMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.detail;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
 export function LandPulseProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<PersistedState>(() => makeDefaultState());
-  const [hydrated, setHydrated] = useState(false);
+  const queryClient = useQueryClient();
 
+  const [hydrated, setHydrated] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS);
+  const [readNotificationIds, setReadNotificationIds] = useState<Record<string, boolean>>({});
+
+  // Load UI settings safely on client
   useEffect(() => {
+    if (typeof window === "undefined") return;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<PersistedState>;
-        setState((prev) => ({
-          ...prev,
-          ...parsed,
-          settings: { ...prev.settings, ...(parsed.settings ?? {}) },
-        }));
+        const parsed = JSON.parse(raw) as Partial<AppSettings>;
+        setSettings((prev) => ({ ...prev, ...parsed }));
       }
     } catch {
-      // Ignore malformed storage and keep defaults
-    } finally {
-      setHydrated(true);
+      // Ignore malformed settings
     }
   }, []);
 
+  // Persist UI settings & toggle dark mode
   useEffect(() => {
-    if (!hydrated) return;
+    if (typeof window === "undefined") return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
     } catch {
-      // Storage quota unavailable
+      // Ignore quota errors
     }
-  }, [state, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
     const root = document.documentElement;
-    if (state.settings.darkMode) {
+    if (settings.darkMode) {
       root.classList.add("dark");
     } else {
       root.classList.remove("dark");
     }
-  }, [state.settings.darkMode, hydrated]);
+  }, [settings]);
 
-  const currentUser =
-    state.users.find((u) => u.id === state.currentUserId) ?? null;
-
-  const login: LandPulseContextValue["login"] = (email, password) => {
-    const normalized = email.trim().toLowerCase();
-    const found = state.users.find(
-      (u) => u.email.toLowerCase() === normalized && u.passwordHash === password,
-    );
-    if (!found) {
-      return { ok: false, error: "Invalid email or password. Try a Quick Demo Login below." };
-    }
-    setState((prev) => ({ ...prev, currentUserId: found.id }));
-    return { ok: true };
-  };
-
-  const register: LandPulseContextValue["register"] = (input) => {
-    const normalized = input.email.trim().toLowerCase();
-    if (state.users.some((u) => u.email.toLowerCase() === normalized)) {
-      return { ok: false, error: "An account with this email already exists." };
-    }
-    const parts = input.name.trim().split(/\s+/);
-    const initials = parts
-      .slice(0, 2)
-      .map((p) => p[0]?.toUpperCase() ?? "")
-      .join("") || "LP";
-    const newUser: UserProfile = {
-      id: `USR-${Date.now()}`,
-      name: input.name.trim(),
-      email: normalized,
-      role: input.role,
-      district: input.district.trim() || "Pune",
-      department:
-        input.role === "admin"
-          ? "State Infrastructure Analytics & ML Ops"
-          : input.role === "officer"
-            ? "District Collectorate & LAO"
-            : "Affected Landowner / Citizen Portal",
-      phone: "+91 98000 00000",
-      initials,
-      passwordHash: input.password,
-    };
-    setState((prev) => ({
-      ...prev,
-      users: [...prev.users, newUser],
-      currentUserId: newUser.id,
-    }));
-    return { ok: true };
-  };
-
-  const demoLogin = (role: UserRole) => {
-    const target = state.users.find((u) => u.role === role) ?? DEMO_USERS[role];
-    setState((prev) => ({ ...prev, currentUserId: target.id }));
-  };
-
-  const logout = () => {
-    setState((prev) => ({ ...prev, currentUserId: null }));
-  };
-
-  const updateProfile: LandPulseContextValue["updateProfile"] = (patch) => {
-    if (!currentUser) return;
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) => {
-        if (u.id !== currentUser.id) return u;
-        const nextName = patch.name?.trim() || u.name;
-        const initials = nextName
-          .split(/\s+/)
-          .slice(0, 2)
-          .map((p) => p[0]?.toUpperCase() ?? "")
-          .join("") || u.initials;
-        return { ...u, ...patch, name: nextName, initials };
-      }),
-    }));
-  };
-
-  const changePassword: LandPulseContextValue["changePassword"] = (
-    currentPassword,
-    newPassword,
-  ) => {
-    if (!currentUser) return { ok: false, error: "Not signed in." };
-    if (currentUser.passwordHash !== currentPassword) {
-      return { ok: false, error: "Current password does not match." };
-    }
-    if (newPassword.length < 6) {
-      return { ok: false, error: "New password must be at least 6 characters." };
-    }
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, passwordHash: newPassword } : u,
-      ),
-    }));
-    return { ok: true };
-  };
-
-  const addProject: LandPulseContextValue["addProject"] = (input) => {
-    const calc = computeRiskAssessment(input, {
-      low: state.settings.lowRiskThreshold,
-      high: state.settings.highRiskThreshold,
+  // Register global 401 handler
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      setCurrentUser(null);
+      queryClient.removeQueries({ queryKey: ["grievances"] });
+      queryClient.removeQueries({ queryKey: ["auditLogs"] });
+      queryClient.removeQueries({ queryKey: ["profile"] });
+      toast.error("Your session expired. Please sign in again.", { id: "auth-expired" });
     });
-    const nextNum = String(state.projects.length + 1).padStart(3, "0");
-    const newProj: LandProject = {
-      id: `LP-IN-${nextNum}`,
-      ...input,
-      riskScore: calc.riskScore,
-      delayProbability: calc.delayProbability,
-      predictedDelayMonths: calc.predictedDelayMonths,
-      rehabProgress: Math.min(100, Math.round(input.compensationDisbursed * 1.02)),
-      lastUpdated: formatNow().slice(0, 10),
-    };
-    const audit: AuditLogEntry = {
-      id: `AUD-${Date.now().toString().slice(-4)}`,
-      timestamp: formatNow(),
-      actorName: currentUser?.name ?? "System",
-      actorRole: currentUser?.role ?? "officer",
-      actionType: "Assessment",
-      target: newProj.name,
-      summary: `Added project assessment (${newProj.district}); computed Risk Score ${newProj.riskScore}/100.`,
-      riskDelta: `${calc.category} Risk`,
-    };
-    setState((prev) => ({
-      ...prev,
-      projects: [newProj, ...prev.projects],
-      auditLogs: [audit, ...prev.auditLogs],
-      notifications:
-        calc.category === "High"
-          ? [
-              {
-                id: `NTF-${Date.now()}`,
-                title: `High Risk Project Added: ${newProj.name}`,
-                message: `Score ${newProj.riskScore}/100 with ${newProj.activeLegalDisputes} active disputes in ${newProj.district}.`,
-                projectId: newProj.id,
-                severity: "high",
-                timestamp: "Just now",
-                read: false,
-              },
-              ...prev.notifications,
-            ]
-          : prev.notifications,
-    }));
-    return newProj;
-  };
+    return () => setOnUnauthorized(null);
+  }, [queryClient]);
 
-  const submitGrievance: LandPulseContextValue["submitGrievance"] = (input) => {
-    const project = state.projects.find((p) => p.id === input.projectId);
-    const record: GrievanceRecord = {
-      id: `GRV-2026-${Math.floor(200 + (Date.now() % 799))}`,
-      projectId: input.projectId,
-      projectName: project?.name ?? input.projectId,
-      citizenName: currentUser?.name ?? "Citizen",
-      citizenEmail: currentUser?.email ?? "citizen@landpulse.in",
-      district: project?.district ?? currentUser?.district ?? "Nashik",
-      category: input.category,
-      description: input.description.trim(),
-      status: "Pending",
-      submittedAt: formatNow().slice(0, 10),
+  // Hydrate authenticated user from stored JWT via /api/auth/me
+  useEffect(() => {
+    let active = true;
+    const hydrateAuth = async () => {
+      const token = getStoredToken();
+      if (!token) {
+        if (active) setHydrated(true);
+        return;
+      }
+      try {
+        const me = await api.getMe();
+        if (active) setCurrentUser(me);
+      } catch {
+        clearStoredToken();
+        if (active) setCurrentUser(null);
+      } finally {
+        if (active) setHydrated(true);
+      }
     };
-    const audit: AuditLogEntry = {
-      id: `AUD-${Date.now().toString().slice(-4)}`,
-      timestamp: formatNow(),
-      actorName: record.citizenName,
-      actorRole: currentUser?.role ?? "public",
-      actionType: "Grievance",
-      target: record.projectName,
-      summary: `Submitted ${record.category} grievance (${record.id}).`,
-      riskDelta: "Pending",
+    void hydrateAuth();
+    return () => {
+      active = false;
     };
-    setState((prev) => ({
-      ...prev,
-      grievances: [record, ...prev.grievances],
-      auditLogs: [audit, ...prev.auditLogs],
-    }));
-    return record;
-  };
+  }, []);
 
-  const logAudit: LandPulseContextValue["logAudit"] = (entry) => {
-    const record: AuditLogEntry = {
-      ...entry,
-      id: `AUD-${Date.now().toString().slice(-4)}`,
-      timestamp: formatNow(),
-      actorName: currentUser?.name ?? "System",
-      actorRole: currentUser?.role ?? "admin",
-    };
-    setState((prev) => ({ ...prev, auditLogs: [record, ...prev.auditLogs] }));
-  };
+  // Core TanStack Queries
+  const projectsQuery = useQuery({
+    queryKey: ["projects"],
+    queryFn: api.getProjects,
+    staleTime: 30_000,
+    retry: 1,
+  });
 
-  const retrainModel: LandPulseContextValue["retrainModel"] = (fileName, extraRows) => {
-    const prevAcc = state.modelMetrics.accuracy;
-    const nextAcc = Number(Math.min(97.8, prevAcc + 0.4).toFixed(1));
-    const nextF1 = Number(Math.min(0.96, state.modelMetrics.f1Score + 0.01).toFixed(2));
-    const nextAuc = Number(Math.min(0.98, state.modelMetrics.rocAuc + 0.01).toFixed(2));
-    const verNum = Number(state.modelMetrics.version.split("v")[1] ?? "3.4");
-    const updated: ModelMetrics = {
-      version: `XGBoost-SHAP v${(verNum + 0.1).toFixed(1)}`,
-      accuracy: nextAcc,
-      f1Score: nextF1,
-      rocAuc: nextAuc,
-      lastTrainedAt: `${formatNow()} UTC`,
-      trainingRows: state.modelMetrics.trainingRows + extraRows,
-    };
-    const audit: AuditLogEntry = {
-      id: `AUD-${Date.now().toString().slice(-4)}`,
-      timestamp: formatNow(),
-      actorName: currentUser?.name ?? "Admin",
-      actorRole: currentUser?.role ?? "admin",
-      actionType: "Model Retrain",
-      target: updated.version,
-      summary: `Ingested ${fileName} (+${extraRows} rows). Accuracy ${prevAcc}% -> ${nextAcc}%, ROC-AUC ${nextAuc}.`,
-      riskDelta: `+${(nextAcc - prevAcc).toFixed(1)}% Acc`,
-    };
-    setState((prev) => ({
-      ...prev,
-      modelMetrics: updated,
-      auditLogs: [audit, ...prev.auditLogs],
-    }));
-    return updated;
-  };
+  const modelMetaQuery = useQuery({
+    queryKey: ["modelMetadata"],
+    queryFn: api.getModelMetadata,
+    staleTime: 60_000,
+    retry: 1,
+  });
 
-  const updateSettings: LandPulseContextValue["updateSettings"] = (patch) => {
-    setState((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
-  };
+  const grievancesQuery = useQuery({
+    queryKey: ["grievances", currentUser?.id],
+    queryFn: () => api.getGrievances(),
+    enabled: Boolean(currentUser),
+    staleTime: 15_000,
+    retry: 1,
+  });
 
-  const markNotificationRead = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) =>
-        n.id === id ? { ...n, read: true } : n,
-      ),
-    }));
-  };
+  const auditLogsQuery = useQuery({
+    queryKey: ["auditLogs", currentUser?.id],
+    queryFn: () => api.getAuditLogs(),
+    enabled: Boolean(
+      currentUser && (currentUser.role === "admin" || currentUser.role === "officer"),
+    ),
+    staleTime: 15_000,
+    retry: 1,
+  });
 
-  const markAllNotificationsRead = () => {
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
-    }));
-  };
+  useEffect(() => {
+    if (projectsQuery.error) {
+      toast.error(
+        `Unable to load projects from backend: ${extractErrorMessage(projectsQuery.error, "Network error")}`,
+        { id: "projects-fetch-error" },
+      );
+    }
+  }, [projectsQuery.error]);
+
+  useEffect(() => {
+    if (grievancesQuery.error) {
+      toast.error(
+        `Unable to load grievances: ${extractErrorMessage(grievancesQuery.error, "Network error")}`,
+        { id: "grievances-fetch-error" },
+      );
+    }
+  }, [grievancesQuery.error]);
+
+  useEffect(() => {
+    if (auditLogsQuery.error) {
+      toast.error(
+        `Unable to load audit logs: ${extractErrorMessage(auditLogsQuery.error, "Network error")}`,
+        { id: "audit-fetch-error" },
+      );
+    }
+  }, [auditLogsQuery.error]);
+
+  const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data]);
+
+  const projectsByNumericId = useMemo(
+    () => new Map<number, LandProject>(projects.map((p) => [p.numericId, p])),
+    [projects],
+  );
+
+  const grievances = useMemo<GrievanceRecord[]>(() => {
+    const raw = grievancesQuery.data ?? [];
+    return raw.map((g) => {
+      const proj = g.projectNumericId ? projectsByNumericId.get(g.projectNumericId) : undefined;
+      return proj ? { ...g, projectName: proj.name, district: proj.district } : g;
+    });
+  }, [grievancesQuery.data, projectsByNumericId]);
+
+  const auditLogs = useMemo<AuditLogEntry[]>(() => {
+    const raw = auditLogsQuery.data ?? [];
+    return raw.map((a) => {
+      const proj = a.projectId ? projectsByNumericId.get(a.projectId) : undefined;
+      return proj ? { ...a, target: proj.name } : a;
+    });
+  }, [auditLogsQuery.data, projectsByNumericId]);
+
+  const modelMetrics = modelMetaQuery.data?.[0] ?? INITIAL_MODEL_METRICS;
+
+  const notifications = useMemo<NotificationItem[]>(() => {
+    return projects
+      .filter((p) => p.riskScore >= settings.highRiskThreshold || p.corruptionFlag)
+      .sort((a, b) => b.riskScore - a.riskScore)
+      .slice(0, 6)
+      .map((p) => {
+        const id = `NTF-${p.id}`;
+        const isAnomaly = p.corruptionFlag && p.riskScore < settings.highRiskThreshold;
+        return {
+          id,
+          title: isAnomaly
+            ? `Valuation Anomaly: ${p.name}`
+            : `High Risk (${p.riskScore}): ${p.name}`,
+          message:
+            p.corruptionFlag && p.anomalyReason
+              ? p.anomalyReason
+              : `Predicted delay ${p.predictedDelayMonths} mo · ${p.activeLegalDisputes} active disputes in ${p.district}.`,
+          projectId: p.id,
+          severity: p.riskScore >= 80 || p.corruptionFlag ? "high" : "medium",
+          timestamp: p.lastUpdated,
+          read: Boolean(readNotificationIds[id]),
+        };
+      });
+  }, [projects, settings.highRiskThreshold, readNotificationIds]);
+
+  // Auth actions
+  const login = useCallback(
+    async (email: string, password: string): Promise<AuthActionResult> => {
+      try {
+        const res = await api.login(email, password);
+        setStoredToken(res.access_token);
+        const mappedUser = mapUserFromApi(res.user);
+        setCurrentUser(mappedUser);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["projects"] }),
+          queryClient.invalidateQueries({ queryKey: ["grievances"] }),
+          queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+          queryClient.invalidateQueries({ queryKey: ["modelMetadata"] }),
+        ]);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: extractErrorMessage(err, "Invalid email or password."),
+        };
+      }
+    },
+    [queryClient],
+  );
+
+  const demoLogin = useCallback(
+    async (role: UserRole): Promise<AuthActionResult> => {
+      const demo = DEMO_USERS[role];
+      return login(demo.email, DEMO_PASSWORDS[role]);
+    },
+    [login],
+  );
+
+  const register = useCallback(
+    async (input: {
+      name: string;
+      email: string;
+      password: string;
+      role?: UserRole;
+      district: string;
+    }): Promise<AuthActionResult> => {
+      try {
+        const res = await api.register({
+          name: input.name,
+          email: input.email,
+          password: input.password,
+          role: input.role ?? "public",
+          district: input.district,
+        });
+        setStoredToken(res.access_token);
+        setCurrentUser(mapUserFromApi(res.user));
+        await queryClient.invalidateQueries({ queryKey: ["grievances"] });
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: extractErrorMessage(err, "Registration failed."),
+        };
+      }
+    },
+    [queryClient],
+  );
+
+  const logout = useCallback(() => {
+    clearStoredToken();
+    setCurrentUser(null);
+    queryClient.removeQueries({ queryKey: ["grievances"] });
+    queryClient.removeQueries({ queryKey: ["auditLogs"] });
+    queryClient.removeQueries({ queryKey: ["profile"] });
+  }, [queryClient]);
+
+  // Mutations
+  const addProjectMutation = useMutation({
+    mutationFn: (payload: ProjectCreatePayload) => api.createProject(payload),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+        queryClient.invalidateQueries({ queryKey: ["publicLedger"] }),
+        queryClient.invalidateQueries({ queryKey: ["anomalies"] }),
+      ]);
+    },
+  });
+
+  const submitGrievanceMutation = useMutation({
+    mutationFn: (payload: {
+      project_id?: number | null;
+      category: string;
+      title: string;
+      description: string;
+      priority?: "Low" | "Medium" | "High" | "Critical";
+    }) => api.createGrievance(payload),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["grievances"] }),
+        queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+        queryClient.invalidateQueries({ queryKey: ["profile"] }),
+      ]);
+    },
+  });
+
+  const logAuditMutation = useMutation({
+    mutationFn: (payload: { action: string; project_id?: number | null; details: string }) =>
+      api.createAuditLog(payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["auditLogs"] });
+    },
+  });
+
+  const retrainMutation = useMutation({
+    mutationFn: (file: File) => api.retrainModel(file),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["modelMetadata"] }),
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+        queryClient.invalidateQueries({ queryKey: ["publicLedger"] }),
+      ]);
+    },
+  });
+
+  const updateProfile = useCallback(
+    async (patch: {
+      name?: string;
+      district?: string;
+      department?: string;
+      designation?: string;
+      phone?: string;
+    }): Promise<AuthActionResult> => {
+      try {
+        const updated = await api.updateProfile(patch);
+        setCurrentUser(updated);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["profile"] }),
+          queryClient.invalidateQueries({ queryKey: ["auditLogs"] }),
+        ]);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractErrorMessage(err, "Failed to update profile.") };
+      }
+    },
+    [queryClient],
+  );
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<AuthActionResult> => {
+      try {
+        const updated = await api.updateProfile({
+          current_password: currentPassword,
+          new_password: newPassword,
+        });
+        setCurrentUser(updated);
+        await queryClient.invalidateQueries({ queryKey: ["auditLogs"] });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractErrorMessage(err, "Password update failed.") };
+      }
+    },
+    [queryClient],
+  );
+
+  const addProject = useCallback(
+    async (input: ProjectCreatePayload): Promise<LandProject> => {
+      return addProjectMutation.mutateAsync(input);
+    },
+    [addProjectMutation],
+  );
+
+  const submitGrievance = useCallback(
+    async (input: {
+      projectId: number | null;
+      category: string;
+      title: string;
+      description: string;
+      priority?: "Low" | "Medium" | "High" | "Critical";
+    }): Promise<void> => {
+      const payload: {
+        project_id?: number | null;
+        category: string;
+        title: string;
+        description: string;
+        priority?: "Low" | "Medium" | "High" | "Critical";
+      } = {
+        project_id: input.projectId,
+        category: input.category,
+        title: input.title,
+        description: input.description,
+      };
+      if (input.priority) payload.priority = input.priority;
+      await submitGrievanceMutation.mutateAsync(payload);
+    },
+    [submitGrievanceMutation],
+  );
+
+  const logAudit = useCallback(
+    async (entry: {
+      action: string;
+      projectId?: number | null;
+      details: string;
+    }): Promise<void> => {
+      await logAuditMutation.mutateAsync({
+        action: entry.action,
+        project_id: entry.projectId ?? null,
+        details: entry.details,
+      });
+    },
+    [logAuditMutation],
+  );
+
+  const retrainModel = useCallback(
+    async (file: File): Promise<RetrainResponse> => {
+      return retrainMutation.mutateAsync(file);
+    },
+    [retrainMutation],
+  );
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const markNotificationRead = useCallback((id: string) => {
+    setReadNotificationIds((prev) => ({ ...prev, [id]: true }));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setReadNotificationIds((prev) => {
+      const next = { ...prev };
+      for (const n of notifications) {
+        next[n.id] = true;
+      }
+      return next;
+    });
+  }, [notifications]);
 
   return (
     <LandPulseContext.Provider
       value={{
         hydrated,
         currentUser,
-        projects: state.projects,
-        grievances: state.grievances,
-        auditLogs: state.auditLogs,
-        modelMetrics: state.modelMetrics,
-        settings: state.settings,
-        notifications: state.notifications,
+        projects,
+        projectsLoading: projectsQuery.isLoading,
+        grievances,
+        grievancesLoading: grievancesQuery.isLoading,
+        auditLogs,
+        auditLogsLoading: auditLogsQuery.isLoading,
+        modelMetrics,
+        settings,
+        notifications,
         login,
         register,
         demoLogin,
